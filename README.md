@@ -156,17 +156,43 @@ The log shows lines like `stream gap 1.5 s`. Your Wi-Fi adapter or NetworkManage
 during the scan. Close the network applet while scanning; for some Realtek adapters a driver option helps. Open an
 issue with your adapter model and we will try to help.
 
+## Build from source
+
+You need the [.NET 11 SDK](https://dotnet.microsoft.com/download). Then:
+
+```
+dotnet build MetroYPro.slnx -c Release
+```
+
+The app is in `src/MetroYPro.App/bin/Release/net11.0/YProScan`. To make the release packages (.deb, AppImage, tar.gz):
+`YPROSCAN_MAINTAINER="Your Name <you@example.com>" tools/package.sh <version>`.
+
+The code:
+
+| Folder | What it is |
+|---|---|
+| `src/MetroYPro.Core` | scanner protocol, frame decoding, laser lines, tracking (markers and shape), point cloud, mesh |
+| `src/MetroYPro.App` | the app (Avalonia) |
+| `src/MetroYPro.Recon` | command-line tool used during development (replays recordings, benchmarks) |
+| `docs` | notes on the scanner protocol and the Full Field frame format |
+| `calib` | default laser planes, used until you calibrate your own scanner in the app |
+
+Comments and notes are in Italian.
+
 ## Licence
 
-YProScan is **free for everyone, including commercial use**: scan for yourself, for your business or for your
-customers. It is **not open source**: the source code is not published. You may not sell it, bundle it in something
-you sell, or distribute modified copies. The scans you make are yours. Full text: [LICENSE.txt](LICENSE.txt).
+YProScan is free software, released under the **GNU General Public License v3.0 or later**: you may use it for any
+purpose, study and change the source code, and share it, also modified. If you distribute a modified version, you must
+release its source code under the same licence. The scans you make are yours. Full text: [LICENSE](LICENSE).
 
 It uses [Avalonia](https://avaloniaui.net/) (MIT licence) and [OpenCvSharp](https://github.com/shimat/opencvsharp)
 (Apache 2.0); their licence texts are in the `licenses` folder of the download.
 
 The software is provided **as is**, without warranty. Scanning involves laser light: follow the safety instructions
 that came with your scanner.
+
+YProScan is an independent project and is not affiliated with, endorsed by or supported by Revopoint. Revopoint,
+MetroY and Revo Metro are trademarks of their owners and are used only to say which scanner YProScan works with.
 
 ## Credits
 

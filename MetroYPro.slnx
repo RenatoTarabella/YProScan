@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MetroYPro.App/MetroYPro.App.csproj" />
+    <Project Path="src/MetroYPro.Core/MetroYPro.Core.csproj" />
+    <Project Path="src/MetroYPro.Recon/MetroYPro.Recon.csproj" />
+  </Folder>
+</Solution>

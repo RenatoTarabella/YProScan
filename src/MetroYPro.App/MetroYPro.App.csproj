@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>YProScan</AssemblyName>
+    <RootNamespace>MetroYPro.App</RootNamespace>
+    <!-- GC "server": i calcoli di fine scansione creano milioni di piccoli oggetti da molti thread; col GC normale
+         andavano piu' piano in parallelo che su un core solo (marker: 6,9 s contro 1,2 s, misurato il 20/11/2026) -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+    <None Include="..\..\calib\laser_planes*.json" Exclude="..\..\calib\laser_planes_culla.json;..\..\calib\laser_planes_tavola_piani.json;..\..\calib\laser_planes_20261105.json;..\..\calib\laser_planes_20261106_34piani.json" LinkBase="calib" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MetroYPro.Core\MetroYPro.Core.csproj" />
+  </ItemGroup>
+</Project>

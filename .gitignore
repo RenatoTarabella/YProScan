@@ -1,0 +1,12 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+.venv/
+captures_linux/
+*.pcapng
+*.ply
+__pycache__/
+captures_win/
+dist/

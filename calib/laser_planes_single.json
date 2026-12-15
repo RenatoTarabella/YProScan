@@ -1,0 +1,19 @@
+{
+ "mode": "single",
+ "planes": [
+  {
+   "family": "S",
+   "k": 0,
+   "n": [
+    0.9987178261583243,
+    -0.018793391466076406,
+    -0.04700544809694096
+   ],
+   "d": -48.266092046088694,
+   "source": "lsq rms 0.012",
+   "points": 2232442,
+   "frames": 1968
+  }
+ ],
+ "frame": "camera sinistra rettificata (mm)"
+}

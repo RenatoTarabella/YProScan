@@ -1,0 +1,336 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:v="using:MetroYPro.App.Views"
+        x:Class="MetroYPro.App.Views.MainWindow"
+        Title="YProScan"
+        Icon="/Assets/app-256.png"
+        Width="1300" Height="800" MinWidth="800" MinHeight="500"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource WindowBackBrush}">
+
+  <Window.Styles>
+    <Style Selector="TextBlock.label">
+      <Setter Property="Foreground" Value="{StaticResource MutedForegroundBrush}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBlock.value">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="FontFamily" Value="monospace" />
+    </Style>
+    <Style Selector="TextBlock.camTitle">
+      <Setter Property="Foreground" Value="{StaticResource MutedForegroundBrush}" />
+      <Setter Property="FontSize" Value="12" />
+      <Setter Property="Margin" Value="8,4" />
+    </Style>
+    <Style Selector="TextBlock.section">
+      <Setter Property="Foreground" Value="{StaticResource MutedForegroundBrush}" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Margin" Value="0,14,0,2" />
+    </Style>
+    <Style Selector="StackPanel.side > Button">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="StackPanel.side > ComboBox">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="TextBlock.hint">
+      <Setter Property="Foreground" Value="{StaticResource MutedForegroundBrush}" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Margin" Value="10,6" />
+    </Style>
+    <Style Selector="Button.tool">
+      <Setter Property="Padding" Value="10,6" />
+      <Setter Property="Margin" Value="0,0,4,0" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.tool PathIcon">
+      <Setter Property="Width" Value="15" />
+      <Setter Property="Height" Value="15" />
+      <Setter Property="Margin" Value="0,0,7,0" />
+    </Style>
+    <Style Selector="Expander">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="Padding" Value="10,6,10,10" />
+      <Setter Property="Margin" Value="0,0,0,4" />
+    </Style>
+  </Window.Styles>
+
+  <!-- icone della barra in alto: sagome semplici su una griglia 24x24 (F0 = i contorni interni diventano fori) -->
+  <Window.Resources>
+    <StreamGeometry x:Key="IconNew">F0 M6,2 L14,2 L20,8 L20,22 L6,22 Z M12,11 L14,11 L14,14 L17,14 L17,16 L14,16 L14,19 L12,19 L12,16 L9,16 L9,14 L12,14 Z</StreamGeometry>
+    <StreamGeometry x:Key="IconOpen">M2,5 L9,5 L11,7.5 L20,7.5 L20,10 L6,10 L3,19 L2,19 Z M7,11.5 L23,11.5 L20,20 L4,20 Z</StreamGeometry>
+    <StreamGeometry x:Key="IconPlay">M7,4 L20,12 L7,20 Z</StreamGeometry>
+    <StreamGeometry x:Key="IconMerge">F0 M3,3 L14,3 L14,14 L3,14 Z M10,10 L21,10 L21,21 L10,21 Z</StreamGeometry>
+    <StreamGeometry x:Key="IconCloud">M4,7 A2,2 0 1 0 8,7 A2,2 0 1 0 4,7 Z M10,5 A2,2 0 1 0 14,5 A2,2 0 1 0 10,5 Z M16,8 A2,2 0 1 0 20,8 A2,2 0 1 0 16,8 Z M6,14 A2,2 0 1 0 10,14 A2,2 0 1 0 6,14 Z M13,12 A2,2 0 1 0 17,12 A2,2 0 1 0 13,12 Z M10,19 A2,2 0 1 0 14,19 A2,2 0 1 0 10,19 Z M17,17 A2,2 0 1 0 21,17 A2,2 0 1 0 17,17 Z</StreamGeometry>
+    <StreamGeometry x:Key="IconMesh">F0 M12,2 L23,21 L1,21 Z M12,7 L18.5,18.5 L5.5,18.5 Z M12,10.5 L15,16.5 L9,16.5 Z</StreamGeometry>
+    <StreamGeometry x:Key="IconSave">F0 M3,3 L17,3 L21,7 L21,21 L3,21 Z M7,5 L7,9.5 L15,9.5 L15,5 Z M7,13 L17,13 L17,19 L7,19 Z</StreamGeometry>
+    <StreamGeometry x:Key="IconFolder">F0 M2,5 L9,5 L11,7.5 L22,7.5 L22,20 L2,20 Z M4.5,10 L19.5,10 L19.5,17.5 L4.5,17.5 Z</StreamGeometry>
+  </Window.Resources>
+
+  <LayoutTransformControl x:Name="ZoomHost">
+    <DockPanel>
+
+      <!-- barra di stato -->
+      <Border DockPanel.Dock="Bottom" Background="{StaticResource PanelBackBrush}" Padding="10,4">
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <TextBlock x:Name="StatusText" Classes="value" Text="Not connected" />
+          <TextBlock Grid.Column="2" x:Name="InfoText" Classes="value" />
+        </Grid>
+      </Border>
+
+      <!-- log -->
+      <Border DockPanel.Dock="Bottom" Height="90" Background="{StaticResource ViewBackBrush}">
+        <ListBox x:Name="LogList" FontFamily="monospace" FontSize="11" Background="Transparent" />
+      </Border>
+
+      <!-- barra in alto: a sinistra quello che apre, a destra quello che salva -->
+      <Border x:Name="TopBar" DockPanel.Dock="Top" Background="{StaticResource PanelBackBrush}" Padding="8,6">
+        <Grid ColumnDefinitions="Auto,*,Auto">
+          <StackPanel Orientation="Horizontal">
+            <Button x:Name="NewButton" Classes="tool" ToolTip.Tip="Empty the view and start a new scan">
+              <StackPanel Orientation="Horizontal"><PathIcon Data="{StaticResource IconNew}" /><TextBlock Text="New" /></StackPanel>
+            </Button>
+            <Button x:Name="OpenProjectButton" Classes="tool" ToolTip.Tip="Open a saved scan project">
+              <StackPanel Orientation="Horizontal"><PathIcon Data="{StaticResource IconOpen}" /><TextBlock Text="Open project…" /></StackPanel>
+            </Button>
+            <Button x:Name="OpenButton" Classes="tool" ToolTip.Tip="Open a saved point cloud (PLY) to edit, merge or mesh it">
+              <StackPanel Orientation="Horizontal"><PathIcon Data="{StaticResource IconCloud}" /><TextBlock Text="Open cloud…" /></StackPanel>
+            </Button>
+            <Button x:Name="ReplayButton" Classes="tool" ToolTip.Tip="Play a recorded scan again">
+              <StackPanel Orientation="Horizontal"><PathIcon Data="{StaticResource IconPlay}" /><TextBlock x:Name="ReplayText" Text="Play recording…" /></StackPanel>
+            </Button>
+            <Button x:Name="MergeButton" Classes="tool"
+                    ToolTip.Tip="Load another scan of the same object (exported PLY) and add it to this one: aligned automatically, or by picking matching points on the two scans (underside of an object, little overlap, symmetric shapes). Undo removes it.">
+              <StackPanel Orientation="Horizontal"><PathIcon Data="{StaticResource IconMerge}" /><TextBlock Text="Merge scan…" /></StackPanel>
+            </Button>
+          </StackPanel>
+          <StackPanel Grid.Column="2" Orientation="Horizontal">
+            <Button x:Name="SaveProjectButton" Classes="tool" ToolTip.Tip="Save the scan as a project you can reopen later (Ctrl+S). Small: it does not contain the frames.">
+              <StackPanel Orientation="Horizontal"><PathIcon Data="{StaticResource IconSave}" /><TextBlock Text="Save project…" /></StackPanel>
+            </Button>
+            <Button x:Name="ExportButton" Classes="tool" ToolTip.Tip="Save the point cloud (PLY)">
+              <StackPanel Orientation="Horizontal"><PathIcon Data="{StaticResource IconCloud}" /><TextBlock Text="Save cloud…" /></StackPanel>
+            </Button>
+            <Button x:Name="MeshButton" Classes="tool" ToolTip.Tip="Save the mesh (STL or OBJ)">
+              <StackPanel Orientation="Horizontal"><PathIcon Data="{StaticResource IconMesh}" /><TextBlock Text="Save mesh…" /></StackPanel>
+            </Button>
+            <Button x:Name="FolderButton" Classes="tool" Margin="0" ToolTip.Tip="Recordings folder">
+              <StackPanel Orientation="Horizontal"><PathIcon Data="{StaticResource IconFolder}" /><TextBlock Text="Folder…" /></StackPanel>
+            </Button>
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- a sinistra: quello che serve prima e durante la scansione -->
+      <Border x:Name="LeftPanel" DockPanel.Dock="Left" Width="230" Background="{StaticResource PanelBackBrush}" Margin="0,2,0,0">
+        <DockPanel>
+          <StackPanel DockPanel.Dock="Bottom" Classes="side" Spacing="6" Margin="12,8,12,12">
+            <CheckBox x:Name="RecordBox" Content="Keep recording"
+                      ToolTip.Tip="Save every frame to disk so the scan can be played again later with Play recording. It takes 300-550 MB per minute: leave it off unless you need it." />
+            <CheckBox x:Name="AddScanBox" Content="Add to current scan"
+                      ToolTip.Tip="Keep the current cloud and marker map: the new pass is aligned with the markers (same plate)" />
+            <Grid ColumnDefinitions="*,6,Auto">
+              <Button x:Name="ScanButton" Content="▶ Start scan (S)" Classes="accent" IsEnabled="False" MinHeight="44"
+                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Start or stop the scan (key S)" />
+              <Button Grid.Column="2" x:Name="PauseButton" Content="⏸ (P)" IsEnabled="False" MinHeight="44" MinWidth="64"
+                      HorizontalContentAlignment="Center"
+                      ToolTip.Tip="Pause and resume the scan (key P): the light goes off and the frames are ignored until you resume" />
+            </Grid>
+            <Button x:Name="UndoScanButton" Content="↶ Undo last 5 s (⌫)" IsEnabled="False"
+                    ToolTip.Tip="Remove the last 5 seconds of the scan (key Backspace or Z); each press removes 5 more. Works while scanning, while paused and right after the scan. The tracking goes on from the last frame kept." />
+          </StackPanel>
+          <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="6,4,6,6">
+              <Expander Header="SCANNER" IsExpanded="True">
+                <StackPanel Classes="side" Spacing="6">
+                  <TextBox x:Name="HostBox" />
+                  <Button x:Name="ConnectButton" Content="Connect" />
+                  <Button x:Name="CalibrateButton" Content="Calibrate lasers…" IsEnabled="False"
+                          ToolTip.Tip="Measure the laser planes of this scanner for the selected scan mode, using the ceramic calibration board that comes with it" />
+                  <ProgressBar x:Name="CalibBar" Minimum="0" Maximum="1" Height="6" IsVisible="False" />
+                  <TextBlock x:Name="CalibText" Classes="label" FontSize="11" TextWrapping="Wrap" IsVisible="False" />
+                </StackPanel>
+              </Expander>
+              <Expander Header="SCAN" IsExpanded="True">
+                <StackPanel Classes="side" Spacing="6">
+                  <TextBlock Classes="label" Text="Scan mode" />
+                  <ComboBox x:Name="ModeBox" SelectedIndex="0">
+                    <ComboBoxItem Content="Cross Lines" />
+                    <ComboBoxItem Content="Parallel Lines" />
+                    <ComboBoxItem Content="Single Line" />
+                    <ComboBoxItem Content="Full Field" />
+                  </ComboBox>
+                  <TextBlock Classes="label" Text="Object type" />
+                  <ComboBox x:Name="ObjectBox" SelectedIndex="0">
+                    <ComboBoxItem Content="General" />
+                    <ComboBoxItem Content="Dark" />
+                    <ComboBoxItem Content="Shiny" />
+                  </ComboBox>
+                  <TextBlock Classes="label" Text="Tracking" />
+                  <ComboBox x:Name="TrackBox" SelectedIndex="0" ToolTip.Tip="Markers: reflective dots. Shape: each frame is fitted to the surface already scanned (no markers needed). Shape works in Full Field and Cross Lines; Parallel and Single Line always use markers">
+                    <ComboBoxItem Content="Markers" />
+                    <ComboBoxItem Content="Shape" />
+                  </ComboBox>
+                  <Grid ColumnDefinitions="*,Auto,Auto">
+                    <TextBlock Classes="label" Text="Exposure" />
+                    <TextBlock Grid.Column="1" x:Name="ExposureText" Classes="value" Margin="0,0,8,0" />
+                    <Button Grid.Column="2" x:Name="ExposureReset" Content="↺" Padding="6,0" ToolTip.Tip="Default for this object type" />
+                  </Grid>
+                  <Slider x:Name="ExposureSlider" Minimum="100" Maximum="3000" TickFrequency="50" IsSnapToTickEnabled="True" />
+                </StackPanel>
+              </Expander>
+            </StackPanel>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+
+      <!-- a destra: quello che si usa dopo la scansione -->
+      <Border x:Name="RightPanel" DockPanel.Dock="Right" Width="230" Background="{StaticResource PanelBackBrush}" Margin="0,2,0,0">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="6,4,6,6">
+            <Expander Header="VIEW" IsExpanded="True">
+              <StackPanel Classes="side" Spacing="6">
+                <TextBlock Classes="label" Text="Show" />
+                <ComboBox x:Name="ViewModeBox" SelectedIndex="0">
+                  <ComboBoxItem Content="Point cloud" />
+                  <ComboBoxItem Content="Mesh" />
+                </ComboBox>
+                <TextBlock Classes="label" Text="Resolution" />
+                <ComboBox x:Name="DetailBox" SelectedIndex="0"
+                          ToolTip.Tip="Point spacing of cloud and mesh. Finer = more detail, more points. Changing it rebuilds the cloud from the frames (edits are lost).">
+                  <ComboBoxItem Content="Ultra (0.25 mm)" />
+                  <ComboBoxItem Content="High (0.35 mm)" />
+                  <ComboBoxItem Content="Standard (0.5 mm)" />
+                  <ComboBoxItem Content="Medium (0.75 mm)" />
+                  <ComboBoxItem Content="Low (1 mm)" />
+                  <ComboBoxItem Content="Very low (1.5 mm)" />
+                  <ComboBoxItem Content="Minimal (2 mm)" />
+                </ComboBox>
+                <TextBlock Classes="label" Text="Smoothing" />
+                <ComboBox x:Name="SmoothBox" SelectedIndex="1">
+                  <ComboBoxItem Content="None" />
+                  <ComboBoxItem Content="Light" />
+                  <ComboBoxItem Content="Medium" />
+                  <ComboBoxItem Content="Strong" />
+                </ComboBox>
+                <TextBlock Classes="label" Text="Holes" />
+                <ComboBox x:Name="HolesBox" SelectedIndex="0">
+                  <ComboBoxItem Content="Keep open" />
+                  <ComboBoxItem Content="Fill small (≤ 30 mm)" />
+                  <ComboBoxItem Content="Fill all (watertight)" />
+                </ComboBox>
+                <CheckBox x:Name="PlateBox" Content="Remove plate" />
+                <CheckBox x:Name="LevelBox" Content="Level on marker plate"
+                          ToolTip.Tip="The marker plate becomes the ground: the model stands upright in the view and in the exported files (Z up, plate at Z = 0)." />
+                <TextBlock Classes="label" Text="Follow the scanner" />
+                <ComboBox x:Name="FollowBox" SelectedIndex="2"
+                          ToolTip.Tip="While scanning or playing. Orbit: the view frames the whole model and looks at it from the scanner's side. Scanner view: the view sees exactly what the camera sees. If you move the view by hand it waits, then follows again after 3 seconds.">
+                  <ComboBoxItem Content="Off" />
+                  <ComboBoxItem Content="Orbit" />
+                  <ComboBoxItem Content="Scanner view" />
+                </ComboBox>
+              </StackPanel>
+            </Expander>
+            <Expander Header="EDIT" IsExpanded="True">
+              <StackPanel Classes="side" Spacing="6">
+                <ToggleButton x:Name="SelectButton" Content="Select (lasso)" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                              ToolTip.Tip="Left drag: lasso · Shift: add · Ctrl: remove · Right drag: pan · Esc: clear" />
+                <TextBlock x:Name="SelText" Classes="label" FontSize="11" Text="No points selected" />
+                <Grid ColumnDefinitions="*,6,*">
+                  <Button x:Name="DeleteSelButton" Content="Delete" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Delete the selected points (Del)" />
+                  <Button Grid.Column="2" x:Name="InvertSelButton" Content="Invert" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Invert the selection" />
+                </Grid>
+                <Button x:Name="NoiseButton" Content="Remove noise" ToolTip.Tip="Select isolated points (fewer than 8 neighbours within 2 mm)" />
+                <Button x:Name="LargestButton" Content="Keep largest part" ToolTip.Tip="Select everything outside the largest connected part" />
+                <ToggleButton x:Name="FillHoleButton" Content="Fill hole (click)" IsEnabled="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                              ToolTip.Tip="With Show = Mesh: move the mouse near the border of a hole (it turns white, with its size) and click to fill it. Undo removes the last fill. The fills are exported with the mesh; they are lost when the mesh is rebuilt (resolution, smoothing, holes or cloud changed)." />
+                <Grid ColumnDefinitions="*,6,*">
+                  <Button x:Name="UndoButton" Content="↶ Undo" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Ctrl+Z" />
+                  <Button Grid.Column="2" x:Name="RedoButton" Content="↷ Redo" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Ctrl+Y" />
+                </Grid>
+              </StackPanel>
+            </Expander>
+            <Expander Header="MEASURE" IsExpanded="True">
+              <StackPanel Classes="side" Spacing="6">
+                <TextBlock x:Name="SizeText" Classes="value" FontSize="12" Text="Size: —" TextWrapping="Wrap"
+                           ToolTip.Tip="Bounding box along the main axes of the cloud" />
+                <ToggleButton x:Name="MeasureButton" Content="Distance (click 2 points)" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" />
+                <TextBlock x:Name="DistText" Classes="value" FontSize="12" Text="" />
+              </StackPanel>
+            </Expander>
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+
+      <Grid ColumnDefinitions="*,Auto">
+      <TabControl x:Name="Tabs" Margin="6,2,6,6">
+        <TabItem Header="3D">
+          <Grid RowDefinitions="*,Auto">
+            <Border Background="{StaticResource ViewBackBrush}" CornerRadius="4" ClipToBounds="True">
+              <Grid>
+                <v:PointCloudView x:Name="Cloud" />
+                <!-- unione di un'altra scansione: cosa fare adesso e i pulsanti, sopra la vista -->
+                <Border x:Name="MergeBar" IsVisible="False" VerticalAlignment="Top" Margin="8" Padding="12,8"
+                        CornerRadius="4" Background="#E61B1D23" BorderBrush="#50FFFFFF" BorderThickness="1">
+                  <StackPanel Spacing="8">
+                    <TextBlock x:Name="MergeText" TextWrapping="Wrap" LineHeight="19" />
+                    <WrapPanel Orientation="Horizontal">
+                      <Button x:Name="MergeUndoPickButton" Content="↶ Undo pick" Margin="0,0,6,0" ToolTip.Tip="Remove the last picked point (Ctrl+Z or Backspace)" />
+                      <Button x:Name="MergeClearButton" Content="Clear picks" Margin="0,0,6,0" ToolTip.Tip="Remove all the picked points" />
+                      <Button x:Name="MergeAlignButton" Content="Align" Classes="accent" MinWidth="90" Margin="0,0,6,0"
+                              ToolTip.Tip="Compute the position of the blue scan from the picked pairs (at least 3), then refine it on the overlapping surface" />
+                      <CheckBox x:Name="MergeRefineBox" Content="Refine on the surface (ICP)" IsChecked="True" Margin="0,0,12,0"
+                                ToolTip.Tip="On: the position from your points is refined by fitting the overlapping surfaces. Off: only your picked points are used (for shapes where the refinement slides, like a smooth cylinder)." />
+                      <Button x:Name="MergeAcceptButton" Content="Accept" Classes="accent" MinWidth="90" Margin="0,0,6,0"
+                              ToolTip.Tip="Add the blue scan to the current one in this position (Undo removes it)" />
+                      <Button x:Name="MergePickButton" Content="Pick points by hand" Margin="0,0,6,0"
+                              ToolTip.Tip="Show the two scans side by side and click matching points on them" />
+                      <Button x:Name="MergeCancelButton" Content="Cancel" ToolTip.Tip="Leave the current scan as it was" />
+                    </WrapPanel>
+                  </StackPanel>
+                </Border>
+                <!-- inquadratura della camera sinistra, come Revo: riquadro in basso a destra -->
+                <Border x:Name="CamInsetBox" IsVisible="False" IsHitTestVisible="False" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                        Width="240" Margin="8" BorderBrush="#80FFFFFF" BorderThickness="1" Background="Black">
+                  <Image x:Name="CamInset" Stretch="Uniform" />
+                </Border>
+              </Grid>
+            </Border>
+            <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
+              <TextBlock Grid.Column="1" Classes="hint" Text="Left: rotate · Right: pan · Wheel: zoom · Double click: recenter" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2" x:Name="ScanStats" Classes="hint" FontFamily="monospace" VerticalAlignment="Center" />
+            </Grid>
+          </Grid>
+        </TabItem>
+        <TabItem Header="Cameras">
+          <Grid ColumnDefinitions="*,6,*">
+            <Border Background="{StaticResource ViewBackBrush}" CornerRadius="4" ClipToBounds="True">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Classes="camTitle" Text="Left camera" />
+                <Image x:Name="LeftImage" Stretch="Uniform" />
+              </DockPanel>
+            </Border>
+            <Border Grid.Column="2" Background="{StaticResource ViewBackBrush}" CornerRadius="4" ClipToBounds="True">
+              <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Classes="camTitle" Text="Right camera" />
+                <Image x:Name="RightImage" Stretch="Uniform" />
+              </DockPanel>
+            </Border>
+          </Grid>
+        </TabItem>
+      </TabControl>
+      <Border Grid.Column="1" Margin="0,44,6,6" Background="{StaticResource PanelBackBrush}" CornerRadius="4">
+        <DockPanel>
+          <!-- avanzamento di Play: si riempie dal basso -->
+          <ProgressBar x:Name="PlayProgress" DockPanel.Dock="Left" Orientation="Vertical" Width="6" MinWidth="6"
+                       Margin="4,8,0,8" Minimum="0" Maximum="100" IsVisible="False" ToolTip.Tip="Playback progress" />
+          <v:DistanceBar x:Name="Distance" />
+        </DockPanel>
+      </Border>
+      </Grid>
+
+    </DockPanel>
+  </LayoutTransformControl>
+</Window>

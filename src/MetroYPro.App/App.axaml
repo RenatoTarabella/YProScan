@@ -1,0 +1,20 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="MetroYPro.App.App"
+             RequestedThemeVariant="Dark">
+
+  <Application.Resources>
+    <SolidColorBrush x:Key="WindowBackBrush" Color="#FF15171C" />
+    <SolidColorBrush x:Key="PanelBackBrush" Color="#FF1D2027" />
+    <SolidColorBrush x:Key="ViewBackBrush" Color="#FF0B0C0F" />
+    <SolidColorBrush x:Key="MutedForegroundBrush" Color="#FF9AA0AE" />
+  </Application.Resources>
+
+  <Application.Styles>
+    <FluentTheme>
+      <FluentTheme.Palettes>
+        <ColorPaletteResources x:Key="Dark" Accent="#FF2FB67C" RegionColor="#FF15171C" />
+      </FluentTheme.Palettes>
+    </FluentTheme>
+  </Application.Styles>
+</Application>

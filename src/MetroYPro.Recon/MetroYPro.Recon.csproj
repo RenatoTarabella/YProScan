@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>metro-recon</AssemblyName>
+    <!-- GC "server": i calcoli di fine scansione creano milioni di piccoli oggetti da molti thread; col GC normale
+         andavano piu' piano in parallelo che su un core solo (marker: 6,9 s contro 1,2 s, misurato il 20/11/2026) -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MetroYPro.Core\MetroYPro.Core.csproj" />
+  </ItemGroup>
+</Project>

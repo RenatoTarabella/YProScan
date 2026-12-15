@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1E2633"/>
+      <stop offset="1" stop-color="#0B0F15"/>
+    </linearGradient>
+    <linearGradient id="fan" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3D8BFF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#3D8BFF" stop-opacity="0.08"/>
+    </linearGradient>
+    <linearGradient id="txt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#C9D2DE"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-200%" width="140%" height="500%">
+      <feGaussianBlur stdDeviation="3.5"/>
+    </filter>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="url(#bg)"/>
+
+  <!-- scanner -->
+  <rect x="78" y="22" width="100" height="22" rx="11" fill="#5A6372"/>
+  <circle cx="98" cy="33" r="5" fill="#0B0F15"/>
+  <circle cx="158" cy="33" r="5" fill="#0B0F15"/>
+  <rect x="122" y="28" width="12" height="10" rx="3" fill="#8FC2FF"/>
+
+  <!-- fascio laser a ventaglio -->
+  <path d="M128 40 L26 196 L230 196 Z" fill="url(#fan)"/>
+
+  <!-- lettere -->
+  <text x="128" y="190" text-anchor="middle" font-family="Montserrat" font-weight="800" font-size="88"
+        letter-spacing="-3" fill="url(#txt)">YPro</text>
+
+  <!-- linea laser che scansiona le lettere -->
+  <g>
+    <rect x="22" y="150" width="212" height="7" rx="3.5" fill="#3D8BFF" filter="url(#glow)"/>
+    <rect x="22" y="151.5" width="212" height="4" rx="2" fill="#D8EAFF"/>
+  </g>
+
+  <!-- punti 3D sotto le lettere (la nuvola) -->
+  <g fill="#3D8BFF">
+    <circle cx="40" cy="220" r="4"/><circle cx="62" cy="224" r="4"/><circle cx="84" cy="221" r="4"/>
+    <circle cx="106" cy="225" r="4"/><circle cx="128" cy="222" r="4"/><circle cx="150" cy="225" r="4"/>
+    <circle cx="172" cy="221" r="4"/><circle cx="194" cy="224" r="4"/><circle cx="216" cy="220" r="4"/>
+  </g>
+</svg>
