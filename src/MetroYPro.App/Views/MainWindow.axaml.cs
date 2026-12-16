@@ -427,7 +427,9 @@ public partial class MainWindow : Window
             _exposureTimer.Stop();
             _exposureTimer.Start();
         };
-        DetailBox.SelectedIndex = Math.Max(0, Array.IndexOf(Cells, _settings.MeshCell));
+        // a saved resolution not in the list falls back to Ultra (0.25 mm), as before Extreme was added above it
+        int cellIndex = Array.IndexOf(Cells, _settings.MeshCell);
+        DetailBox.SelectedIndex = cellIndex >= 0 ? cellIndex : Array.IndexOf(Cells, 0.25);
         ExtremeNote.IsVisible = MeshCell < 0.2;
         SmoothBox.SelectedIndex = Math.Clamp(_settings.MeshSmooth, 0, SmoothPasses.Length - 1);
         HolesBox.SelectedIndex = Math.Clamp(_settings.MeshHoles, 0, 2);
@@ -952,8 +954,8 @@ public partial class MainWindow : Window
         await AfterEditAsync("Delete", removed);
     }
 
-    /// <summary>Pulizia: seleziona i punti da togliere (si vedono in rosso), poi Delete li toglie.</summary>
     /// <summary>
+    /// Pulizia: seleziona i punti da togliere (si vedono in rosso), poi Delete li toglie.
     /// Selects the points pick finds, on a snapshot of the cloud as it is now (an edit replaces the arrays, it does not
     /// change them). If the cloud changed meanwhile (a Delete while the noise slider was still working, 2026-12-15:
     /// the indexes of the old cloud ran past the new one and the app closed) the selection is dropped. True = selected.
@@ -1428,14 +1430,10 @@ public partial class MainWindow : Window
     bool _rebuildBusy;
 
     /// <summary>
-    /// At the end of a recorded scan: whether "Rebuild with all frames" can use the recording. Live, the PC skips the
-    /// frames it cannot keep up with (about half on a POP 4 in Cross: 4858 of 8415 in a 90 s scan); the recording has
-    /// them all. Not after "Add to current scan" (the earlier passes are not in this recording) nor after
-    /// "Undo last 5 s" (the undone seconds are).
-    /// </summary>
-    /// <summary>
     /// After a scan or a playback that ran to the end: offers "Rebuild with all frames" if frames were skipped. dir: the
-    /// frames (the recording being made, or the one played).
+    /// frames (the recording being made, or the one played). Live, the PC skips the frames it cannot keep up with (about
+    /// half on a POP 4 in Cross: 4858 of 8415 in a 90 s scan); the recording has them all. Not after "Add to current
+    /// scan" (the earlier passes are not in this recording) nor after "Undo last 5 s" (the undone seconds are).
     /// </summary>
     void OfferRebuild(string? dir)
     {
@@ -1453,11 +1451,12 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// The scan again from every recorded frame: the extraction on every core, the tracking frame by frame in order,
+    /// The scan again from every recorded frame: the extraction on Par.Threads cores (3/4 of them, as elsewhere, so the
+    /// window stays responsive), the tracking frame by frame in order,
     /// then the usual optimization. The live cloud stays on screen until the new one is ready. Areas removed from the
     /// cloud stay removed: a new point goes if the nearest point of the old cloud was a removed one (new areas, with
-    /// no old point near, stay); it is one edit, Undo brings them back. Tested on 2026-12-15 on POP 4 scans: 8415
-    /// frames in 83 s (live 3557), 2985 frames in 40 s with 40% more points.
+    /// no old point near, stay); it is one edit, Undo brings them back. Tested on 2026-12-15 on POP 4 scans, then with
+    /// every core: 8415 frames in 83 s (live 3557), 2985 frames in 40 s with 40% more points.
     /// </summary>
     async Task RebuildWithAllFramesAsync()
     {
@@ -1507,13 +1506,13 @@ public partial class MainWindow : Window
                     int u = n.IndexOf('_');
                     return (long.Parse(n[1..u], CultureInfo.InvariantCulture), double.Parse(n[(u + 1)..], CultureInfo.InvariantCulture));
                 }
-                // a block at a time: extraction on every core, then the tracking frame by frame in order
+                // a block at a time: extraction on Par.Threads cores, then the tracking frame by frame in order
                 const int Block = 256;
                 var data = new FrameData?[Block];
                 for (int start = 0; start < files.Length; start += Block)
                 {
                     int n = Math.Min(Block, files.Length - start);
-                    Parallel.For(0, n, i =>
+                    Parallel.For(0, n, Par.Options, i =>
                     {
                         var (index, time) = NameOf(files[start + i]);
                         var d = proc.Process(File.ReadAllBytes(files[start + i]), time + offset);
@@ -1567,7 +1566,7 @@ public partial class MainWindow : Window
         var grid = new SpatialGrid(before, reach);
         var keep = new bool[xyz.Length / 3];
         double r2 = reach * reach;
-        Parallel.For(0, keep.Length, i =>
+        Parallel.For(0, keep.Length, Par.Options, i =>
         {
             double px = xyz[3 * i], py = xyz[3 * i + 1], pz = xyz[3 * i + 2];
             int best = -1;
