@@ -117,9 +117,21 @@ public partial class MainWindow : Window
     string? UserPlanesFile(ScannerClient.ScanMode mode) =>
         DeviceKey() is { } k ? Path.Combine(AppSettings.ConfigDirectory, "calib", k, PlanesName(mode)) : null;
 
-    /// <summary>Piani laser della modalita': la taratura fatta nell'app per questo scanner se c'e', altrimenti quelli forniti.</summary>
-    string PlanesFile(ScannerClient.ScanMode mode) =>
-        UserPlanesFile(mode) is { } u && File.Exists(u) ? u : BundledPlanesFile(mode);
+    /// <summary>Piani laser della modalita': la taratura fatta nell'app per questo scanner se c'e', altrimenti quelli forniti.
+    /// The bundled planes are the MetroY Pro's: other models get no fallback (the file does not exist until calibrated).</summary>
+    string PlanesFile(ScannerClient.ScanMode mode)
+    {
+        string? user = UserPlanesFile(mode);
+        if (user is not null && File.Exists(user))
+            return user;
+        return _model.HasBundledPlanes() ? BundledPlanesFile(mode) : user ?? "";
+    }
+
+    /// <summary>Whether laser planes exist for the mode (an in-app calibration, or the bundled ones of the model).</summary>
+    bool HasPlanes(ScannerClient.ScanMode mode) => File.Exists(PlanesFile(mode));
+
+    /// <summary>Scanner model, from the size of its cameras in camparam.yaml (connection or recording played).</summary>
+    ScannerModel _model = ScannerModel.MetroYPro;
 
     /// <summary>Piani della modalita' scelta nel processore (anche a scansione in corso); falso se non tarata.</summary>
     bool UsePlanesFor(ScannerClient.ScanMode mode)
@@ -159,7 +171,11 @@ public partial class MainWindow : Window
             Log("Shape tracking works only in Full Field and Cross Lines: using markers for Parallel and Single Line.");
         else if (TrackBox.SelectedIndex == 1 && mode == ScannerClient.ScanMode.Cross)
             Log("Shape tracking with Cross Lines (experimental): move slowly, keep the object in view (a bare flat surface cannot be tracked), and go back to an area already scanned if the tracking is lost.");
-        var planes = new LaserPlanes(PlanesFile(mode == ScannerClient.ScanMode.FullField ? ScannerClient.ScanMode.Cross : mode));
+        // planes of the mode; if the mode is not calibrated (only possible without bundled planes), any calibrated one:
+        // the session then only records (UsePlanesFor keeps the frames out of the reconstruction)
+        var want = mode == ScannerClient.ScanMode.FullField ? ScannerClient.ScanMode.Cross : mode;
+        var use = HasPlanes(want) ? want : Enum.GetValues<ScannerClient.ScanMode>().FirstOrDefault(HasPlanes, want);
+        var planes = new LaserPlanes(PlanesFile(use));
         // Single Line: ogni zona la linea la tocca una volta sola, il filtro "visto in 3 momenti" la scarterebbe
         return mode switch
         {
@@ -170,8 +186,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Chiave dell'esposizione salvata: per tipo di oggetto, a parte per la Full Field.</summary>
-    string ExposureKey => IsFullField ? "FullField" : CurrentObjectType.ToString();
-    int DefaultExposureNow => IsFullField ? ScannerClient.FullFieldExposure : ScannerClient.DefaultExposure(CurrentObjectType);
+    string ExposureKey => (_model == ScannerModel.Pop4 ? "Pop4." : "") + (IsFullField ? "FullField" : CurrentObjectType.ToString());
+    int DefaultExposureNow => IsFullField ? ScannerClient.FullFieldExposure : ScannerClient.DefaultExposure(CurrentObjectType, _model);
     readonly DispatcherTimer _exposureTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     bool _showingExposure;
     int CurrentExposure => (int)Math.Round(ExposureSlider.Value);
@@ -360,6 +376,11 @@ public partial class MainWindow : Window
                 Log("Full Field uses a different stream: stop and start the scan to switch.");
                 return;
             }
+            if (!_model.Supports(CurrentMode))
+            {
+                Log(_model.UnsupportedReason(CurrentMode) + " Choose Cross Lines or Single Line.");
+                return;
+            }
             if (_cal is not null)
                 UsePlanesFor(CurrentMode);
             if (_runTask is not null && _client is { } c && _scanStreaming)
@@ -524,6 +545,8 @@ public partial class MainWindow : Window
             Log($"Calibration downloaded to {Path.GetFullPath(DeviceFilesDir)}");
             _cal?.Dispose();
             _cal = null;            // si ricarica con il file appena scaricato
+            _proc = null;
+            SetModel(ScannerModels.FromCalibrationFile(Path.GetFullPath(DeviceFilesDir + "/data/camparam/camparam.yaml")));
 
             ScanButton.IsEnabled = true;
             CalibrateButton.IsEnabled = true;
@@ -533,13 +556,27 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             Status("Not connected");
-            Log("Connection failed: " + ex.Message + "  (are you on the MetroYPro-REVO-… Wi-Fi?)");
+            Log("Connection failed: " + ex.Message + "  (is this computer on the scanner's Wi-Fi network?)");
             ScanButton.IsEnabled = false;
         }
         finally
         {
             ConnectButton.IsEnabled = true;
         }
+    }
+
+    /// <summary>Sets the scanner model (client, exposure defaults) and says what the app can do with it.</summary>
+    void SetModel(ScannerModel model)
+    {
+        bool changed = model != _model;
+        _model = model;
+        if (_client is { } c)
+            c.Model = model;
+        if (changed)
+            ShowExposure();
+        Log($"Scanner: {model.Name()}" + (model == ScannerModel.MetroYPro ? "" :
+            ". Scan modes: Cross Lines and Single Line." + (HasPlanes(ScannerClient.ScanMode.Cross) || HasPlanes(ScannerClient.ScanMode.Single) ? ""
+                : " No laser calibration for this scanner yet: scans are previewed and recorded, the 3D view stays empty.")));
     }
 
     /// <summary>
@@ -594,14 +631,28 @@ public partial class MainWindow : Window
                 string yaml = Path.GetFullPath(Path.Combine(DeviceFilesDir, "data/camparam/camparam.yaml"));
                 _cal = new StereoCalibration(yaml);
                 Cloud.SetCamera(CameraOf(_cal));
-                var planes = new LaserPlanes(PlanesFile(ScannerClient.ScanMode.Cross));
-                _proc = new FrameProcessor(_cal, planes);
-                _procMode = ScannerClient.ScanMode.Cross;
+                var model = ScannerModels.FromImageSize(_cal.ImageSize.Width, _cal.ImageSize.Height);
+                if (model != _model)
+                    SetModel(model);
                 _ffProc = new FullFieldProcessor(_cal);
+                // Cross planes as before, else those of the mode; none at all (a POP 4 not calibrated yet): preview and
+                // recording only
+                var first = new[] { ScannerClient.ScanMode.Cross, CurrentMode }.FirstOrDefault(HasPlanes, (ScannerClient.ScanMode)(-1));
+                if ((int)first < 0)
+                {
+                    _proc = null;
+                    _session = null;
+                    Log($"Reconstruction not available: no laser calibration for this {_model.Name()} yet. Calibration {yaml}");
+                    return true;
+                }
+                var planes = new LaserPlanes(PlanesFile(first));
+                _proc = new FrameProcessor(_cal, planes);
+                _procMode = first;
                 _session = CreateSession(CurrentMode);
                 Log($"Reconstruction ready: {planes.Count} laser planes, calibration {yaml}");
             }
-            _session ??= CreateSession(CurrentMode);
+            if (_proc is not null)
+                _session ??= CreateSession(CurrentMode);
             return true;
         }
         catch (Exception ex)
@@ -1651,6 +1702,12 @@ public partial class MainWindow : Window
         }
         if (_client is null)
             return;
+        if (!_model.Supports(CurrentMode))
+        {
+            await MessageDialog.AskAsync(this, "Scan mode not supported",
+                _model.UnsupportedReason(CurrentMode) + "\n\nChoose Cross Lines or Single Line.", "OK", null);
+            return;
+        }
         // una scansione nuova butta via quella che c'e' (non con "Add to current scan", che la tiene)
         bool adding = AddScanBox.IsChecked == true && _session is { HasData: true } && !_projectFromShape;
         if (!adding && !await ConfirmDiscardAsync("start a new scan",
@@ -1915,6 +1972,14 @@ public partial class MainWindow : Window
         }
         if (!EnsurePipeline() || _cal is null)
             return;
+        if (!_model.HasBundledPlanes())
+        {
+            // the fit starts from a calibration of the same mode (families and fan axis of the laser sheets): the
+            // bundled one is the MetroY Pro's, so the POP 4 needs its own starting planes first
+            await MessageDialog.AskAsync(this, "Calibrate lasers",
+                $"Laser calibration is not available for the {_model.Name()} yet.\n\nScans can be previewed and recorded.", "OK", null);
+            return;
+        }
         var mode = CurrentMode;
         string modeName = (ModeBox.SelectedItem as ComboBoxItem)?.Content as string ?? mode.ToString();
         bool go = await MessageDialog.AskAsync(this, "Calibrate lasers: " + modeName,
