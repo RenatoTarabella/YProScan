@@ -76,3 +76,24 @@ The PC was on Wi-Fi 6 (802.11ax).
 - **On-scanner depth.** Whether format 3 or 5 can carry depth computed by the scanner, as format 3 does on the MetroY Pro. In these tests, the slots that could hold it were empty.
 - **Exact frame rates per mode**, and which arming registers control them.
 - **Reboots.** None happened in 7 Wi-Fi stream tests. Over USB, the POP 4 sometimes reboots as a stream opens (`POP4_USB_PROTOCOL.md`, section 11).
+
+## Light presets (from Revo Scan's log, 2026-12-15)
+
+Revo Scan's object types for the POP 4 are Normal (0), Dark/Black (4) and Metallic/Shiny (5). In Cross mode it writes:
+
+| Object type | Gain `0x903` | Laser pulse `0xb08` | Laser `0x48d` | Fill `0xb07` |
+|---|---|---|---|---|
+| Normal | ×1 | 951 | 255 | 40 |
+| Dark/Black | ×3 | 1100 | 255 | 6 |
+| Metallic/Shiny | ×1 | 1151 | 255 | 40 |
+
+- **Laser power:** Revo Scan's laser power changes only `0xb08`, between 704 and 1202 in the line modes. It never dims `0x48d` in Cross (255); Single Line always uses 155.
+- **Fill and gain:** the fill brightness follows the gain through the scanner's own `brightnessGainMap.json` (tables `lineGeneral`, `lineDark`, `lineReflect`, `lineOutdoor`), so markers stay about as bright.
+- **Laser auto-exposure:** Revo Scan has one for the line modes (`LaserAutoExposure`), which adjusts the laser during a scan.
+- **Scanning range:** 170–370 mm, with the bands too near (below 230), excellent (230–280), good (280–320), far (320–350) and too far (above 350).
+
+## Frame trailer and the scanner's button (not implemented)
+
+- **Trailer:** over Wi-Fi each frame's JPEG is followed by a 100-byte trailer. It starts with `abcd`; byte 18 is the pattern index and bytes 20–23 the millisecond counter. Bytes 24–99 were zero in every frame recorded so far.
+- **Button events:** Revo Scan learns of a button press from the frame data, with no command from the PC. Its SDK parses an "extension addition key info" block with a key number, a key level (0 down, 1 up) and a key time, and its handler starts or pauses the scan when the level changes.
+- **Next step:** which trailer bytes carry the key is not known yet. A recording made while pressing the button would show it.

@@ -2,6 +2,7 @@ using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using MetroYPro.Core;
 
 namespace MetroYPro.App.Views;
 
@@ -12,15 +13,16 @@ namespace MetroYPro.App.Views;
 /// </summary>
 public sealed class DistanceBar : Control
 {
-    public const double Min = 150, Max = 450;           // estremi della striscia (mm)
-    public const double TooClose = 200, CloseOk = 250, FarOk = 350, TooFar = 400;
+    // ends of the bar and its zones (mm): those of the connected scanner model (ScannerModels.Distances)
+    double Min = 150, Max = 450;
+    double TooClose = 200, CloseOk = 250, FarOk = 350, TooFar = 400;
 
     const double BinMm = 2.5;
-    const int Bins = (int)((Max - Min) / BinMm);
+    int Bins = 120;
     const double Blend = 0.3;                           // peso del fotogramma nuovo nella media
     const double SigmaBins = 3;                         // sfocatura gaussiana (7,5 mm)
 
-    readonly double[] _hist = new double[Bins];
+    double[] _hist = new double[120];
     readonly double[] _kernel;
     double _center = double.NaN;                        // distanza mostrata (mm), media nel tempo
     DateTime _seen = DateTime.MinValue;
@@ -39,6 +41,17 @@ public sealed class DistanceBar : Control
         _kernel = new double[2 * r + 1];
         for (int i = -r; i <= r; i++)
             _kernel[i + r] = Math.Exp(-0.5 * i * i / (SigmaBins * SigmaBins));
+    }
+
+    /// <summary>Range and zones of the connected scanner model.</summary>
+    public void SetDistances(ScanDistances d)
+    {
+        (Min, Max, TooClose, CloseOk, FarOk, TooFar) = (d.Min, d.Max, d.TooClose, d.CloseOk, d.FarOk, d.TooFar);
+        Bins = (int)((Max - Min) / BinMm);
+        _hist = new double[Bins];
+        _center = double.NaN;
+        _seen = DateTime.MinValue;
+        InvalidateVisual();
     }
 
     /// <summary>Profondita' (mm) dei punti laser del fotogramma appena elaborato.</summary>
@@ -112,7 +125,7 @@ public sealed class DistanceBar : Control
         return s / w;
     }
 
-    public static string Verdict(double mm) =>
+    string Verdict(double mm) =>
         double.IsNaN(mm) ? "—" :
         mm < TooClose ? "Too close" :
         mm < CloseOk ? "Close" :

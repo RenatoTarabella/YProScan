@@ -186,8 +186,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Chiave dell'esposizione salvata: per tipo di oggetto, a parte per la Full Field.</summary>
-    string ExposureKey => (_model == ScannerModel.Pop4 ? "Pop4." : "") + (IsFullField ? "FullField" : CurrentObjectType.ToString());
-    int DefaultExposureNow => IsFullField ? ScannerClient.FullFieldExposure : ScannerClient.DefaultExposure(CurrentObjectType, _model);
+    // POP 4: the gain (ScannerModels.Brightness), under its own keys
+    string ExposureKey => (_model == ScannerModel.Pop4 ? $"Pop4Gain.{CurrentMode}." : "") + (IsFullField ? "FullField" : CurrentObjectType.ToString());
+    int DefaultExposureNow => IsFullField ? ScannerClient.FullFieldExposure : ScannerClient.DefaultExposure(CurrentObjectType, _model, CurrentMode);
     readonly DispatcherTimer _exposureTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     bool _showingExposure;
     int CurrentExposure => (int)Math.Round(ExposureSlider.Value);
@@ -196,10 +197,29 @@ public partial class MainWindow : Window
     void ShowExposure()
     {
         _showingExposure = true;
-        ExposureSlider.Value = _settings.Exposure911.TryGetValue(ExposureKey, out int v) ? v : DefaultExposureNow;
-        ExposureText.Text = CurrentExposure.ToString();
+        var b = _model.Brightness();
+        ExposureLabel.Text = b.Label;
+        ExposureSlider.Minimum = b.Min;
+        ExposureSlider.Maximum = b.Max;
+        ExposureSlider.TickFrequency = b.Step;
+        ExposureSlider.Value = Math.Clamp(_settings.Exposure911.TryGetValue(ExposureKey, out int v) ? v : DefaultExposureNow, b.Min, b.Max);
+        ExposureText.Text = b.Format(CurrentExposure);
+        LaserPanel.IsVisible = _model == ScannerModel.Pop4 && !IsFullField;
+        LaserSlider.Value = _settings.Pop4LaserPulse.TryGetValue(LaserKey(CurrentMode, CurrentObjectType), out int p)
+            ? p : ScannerClient.Pop4DefaultPulse(CurrentMode, CurrentObjectType);
+        LaserText.Text = LaserPercent(CurrentLaser);
         _showingExposure = false;
     }
+
+    // POP 4 laser power: pulse length 0xb08, saved per mode and object type, shown as a share of Revo Scan's range
+    static string LaserKey(ScannerClient.ScanMode mode, ScannerClient.ObjectType type) => $"{mode}.{type}";
+    int CurrentLaser => (int)Math.Round(LaserSlider.Value);
+    readonly DispatcherTimer _laserTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    static string LaserPercent(int pulse) =>
+        $"{100.0 * (pulse - ScannerClient.Pop4PulseMin) / (ScannerClient.Pop4PulseMax - ScannerClient.Pop4PulseMin):0}%";
+
+    int? ChosenLaserPulse(ScannerClient.ScanMode mode, ScannerClient.ObjectType type) =>
+        _settings.Pop4LaserPulse.TryGetValue(LaserKey(mode, type), out int p) ? p : null;
 
     ScannerClient.ObjectType CurrentObjectType => (ScannerClient.ObjectType)Math.Clamp(ObjectBox.SelectedIndex, 0, 2);
 
@@ -411,7 +431,7 @@ public partial class MainWindow : Window
                 return;
             _settings.Exposure911[ExposureKey] = CurrentExposure;
             _settings.Save();
-            ExposureText.Text = CurrentExposure.ToString();
+            ExposureText.Text = _model.Brightness().Format(CurrentExposure);
             // si manda l'ultimo valore dopo un attimo di pausa del cursore
             _exposureTimer.Stop();
             _exposureTimer.Start();
@@ -421,6 +441,30 @@ public partial class MainWindow : Window
             _exposureTimer.Stop();
             if (_runTask is not null && _client is { } c && _scanStreaming)
                 await c.SetExposureAsync(CurrentExposure, new Progress<string>(Log));
+        };
+        LaserSlider.ValueChanged += (_, _) =>
+        {
+            if (_showingExposure)
+                return;
+            _settings.Pop4LaserPulse[LaserKey(CurrentMode, CurrentObjectType)] = CurrentLaser;
+            _settings.Save();
+            LaserText.Text = LaserPercent(CurrentLaser);
+            _laserTimer.Stop();
+            _laserTimer.Start();
+        };
+        _laserTimer.Tick += async (_, _) =>
+        {
+            _laserTimer.Stop();
+            if (_runTask is not null && _client is { } c && _scanStreaming && _model == ScannerModel.Pop4)
+                await c.SetPop4LaserPulseAsync(CurrentLaser, new Progress<string>(Log));
+        };
+        LaserReset.Click += (_, _) =>
+        {
+            _settings.Pop4LaserPulse.Remove(LaserKey(CurrentMode, CurrentObjectType));
+            _settings.Save();
+            ShowExposure();
+            _laserTimer.Stop();
+            _laserTimer.Start();
         };
         ExposureReset.Click += (_, _) =>
         {
@@ -529,7 +573,7 @@ public partial class MainWindow : Window
             _settings.Save();
 
             _client?.Dispose();
-            _client = new ScannerClient(host);
+            _client = new ScannerClient(host) { Model = _model, Pop4LaserPulse = ChosenLaserPulse };
             Status("Connecting…");
 
             await RefreshTemperatureAsync(throwOnError: true);
@@ -566,8 +610,22 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Sets the scanner model (client, exposure defaults) and says what the app can do with it.</summary>
+    /// <summary>Distances to calibrate at, for the instructions ("20 and 45 cm"; the MetroY Pro's text as before).</summary>
+    string CalibrationSpan(string between)
+    {
+        if (_model != ScannerModel.Pop4)
+            return $"20{between}45 cm";
+        var e = _model.Distances().CalibrationEdges;
+        return $"{e[0] / 10:0}{between}{e[^1] / 10:0} cm";
+    }
+
     void SetModel(ScannerModel model)
     {
+        Distance.SetDistances(model.Distances());
+        var names = model.ObjectTypeNames();
+        for (int i = 0; i < names.Length && i < ObjectBox.Items.Count; i++)
+            if (ObjectBox.Items[i] is ComboBoxItem item)
+                item.Content = names[i];
         bool changed = model != _model;
         _model = model;
         if (_client is { } c)
@@ -1985,13 +2043,13 @@ public partial class MainWindow : Window
             "This measures where the laser sheets of your scanner are, for the " + modeName + " mode.\n\n" +
             "1. Put the calibration board that came with the scanner (white, with black dots) flat on a table.\n" +
             "2. Press Start and point the scanner at the board.\n" +
-            "3. Move slowly closer and farther, between about 20 and 45 cm, and tilt the scanner a little. " +
+            $"3. Move slowly closer and farther, between about {CalibrationSpan(" and ")}, and tilt the scanner a little. " +
             "Keep the board in view. The bar fills as the distances are covered.\n" +
             "4. It stops by itself when it has enough, or press Finish.\n\n" +
             "It takes about a minute. Each scan mode is calibrated separately.", "Start");
         if (!go)
             return;
-        _calibrator = new LaserCalibrator(_cal);
+        _calibrator = new LaserCalibrator(_cal, _model.Distances().CalibrationEdges);
         _calPending = null;
         _calWantParity = 0;
         _runCts = new CancellationTokenSource();
@@ -2054,7 +2112,7 @@ public partial class MainWindow : Window
             {
                 await MessageDialog.AskAsync(this, "Calibration failed",
                     calibrator.BoardFrames < 30
-                        ? "The calibration board was recognised in too few frames.\n\nMake sure the whole board with its black dots is in view, well lit by the scanner, at 20-45 cm."
+                        ? $"The calibration board was recognised in too few frames.\n\nMake sure the whole board with its black dots is in view, well lit by the scanner, at {CalibrationSpan("-")}."
                         : "Not enough laser points on the board. Keep the laser lines on the board and try again.", "OK", null);
             }
             else
@@ -2122,8 +2180,9 @@ public partial class MainWindow : Window
                 string hint = !double.IsNaN(calibrator.LastDistance) && calibrator.BoardFrames > 0
                     ? $"Board at {calibrator.LastDistance / 10:0} cm, tilt {calibrator.LastTilt:0}°. "
                     : "Board not seen yet: put all its black dots in view. ";
-                // quali distanze mancano: 18-24, 24-30, 30-36, 36-42, 42-50 cm
-                string[] ranges = ["18-24", "24-30", "30-36", "36-42", "42-50"];
+                // distance bands still missing (cm), from the connected model's bands
+                var e = _model.Distances().CalibrationEdges;
+                string[] ranges = [.. Enumerable.Range(0, e.Length - 1).Select(i => $"{e[i] / 10:0}-{e[i + 1] / 10:0}")];
                 var missing = ranges.Where((_, i) => !done[i]).ToArray();
                 CalibText.Text = hint + (missing.Length == 0 ? "Distances covered: now tilt the scanner." : "Still needed (cm): " + string.Join(", ", missing));
             });
@@ -2183,7 +2242,7 @@ public partial class MainWindow : Window
             var objType = CurrentObjectType;
             int exposure = CurrentExposure;
             Markers.FindThreshold = Markers.ThresholdFor(objType == ScannerClient.ObjectType.Shiny);
-            LaserPeaks.ForObject(objType == ScannerClient.ObjectType.Dark);
+            LaserPeaks.ForObject(objType == ScannerClient.ObjectType.Dark, _model);
             if (ff)
                 Status("Starting Full Field (the first frame takes 5-15 s)…");
             await using var stream = ff
@@ -2374,7 +2433,7 @@ public partial class MainWindow : Window
         NewSession(replayMode);
         _replayRun = true;
         Markers.FindThreshold = Markers.ThresholdFor(_project.Contains("_shiny"));
-        LaserPeaks.ForObject((replayObj ?? CurrentObjectType) == ScannerClient.ObjectType.Dark);
+        LaserPeaks.ForObject((replayObj ?? CurrentObjectType) == ScannerClient.ObjectType.Dark, _model);
         if (!UsePlanesFor(replayMode))
             Log($"No laser plane calibration for {replayMode}: the 3D view stays empty.");
         _runCts = new CancellationTokenSource();

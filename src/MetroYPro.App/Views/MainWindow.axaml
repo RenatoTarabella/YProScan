@@ -174,11 +174,20 @@
                     <ComboBoxItem Content="Shape" />
                   </ComboBox>
                   <Grid ColumnDefinitions="*,Auto,Auto">
-                    <TextBlock Classes="label" Text="Exposure" />
+                    <TextBlock Classes="label" x:Name="ExposureLabel" Text="Exposure" />
                     <TextBlock Grid.Column="1" x:Name="ExposureText" Classes="value" Margin="0,0,8,0" />
                     <Button Grid.Column="2" x:Name="ExposureReset" Content="↺" Padding="6,0" ToolTip.Tip="Default for this object type" />
                   </Grid>
                   <Slider x:Name="ExposureSlider" Minimum="100" Maximum="3000" TickFrequency="50" IsSnapToTickEnabled="True" />
+                  <StackPanel x:Name="LaserPanel" IsVisible="False">
+                    <Grid ColumnDefinitions="*,Auto,Auto">
+                      <TextBlock Classes="label" Text="Laser power" />
+                      <TextBlock Grid.Column="1" x:Name="LaserText" Classes="value" Margin="0,0,8,0" />
+                      <Button Grid.Column="2" x:Name="LaserReset" Content="↺" Padding="6,0" ToolTip.Tip="Default for this mode and object type" />
+                    </Grid>
+                    <Slider x:Name="LaserSlider" Minimum="704" Maximum="1202" TickFrequency="2" IsSnapToTickEnabled="True"
+                            ToolTip.Tip="Laser pulse length, within the range Revo Scan uses. Raise it for dark or dull objects." />
+                  </StackPanel>
                 </StackPanel>
               </Expander>
             </StackPanel>

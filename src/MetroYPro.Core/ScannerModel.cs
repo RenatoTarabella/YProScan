@@ -65,4 +65,38 @@ public static class ScannerModels
 
     /// <summary>Folder of the model's bundled laser planes under calib/ (the MetroY Pro's are at the top).</summary>
     public static string CalibFolder(this ScannerModel model) => model == ScannerModel.Pop4 ? "pop4" : "";
+
+    /// <summary>
+    /// The register behind the app's brightness slider in the laser modes. MetroY Pro: camera exposure (0x911).
+    /// POP 4: camera gain (0x903, 16 = x1, 0x10-0xA0). Its lights are pulsed inside the exposure, so 0x911 500 to 3000
+    /// only moves the image from 21 to 24 (and slows the frames), while gain x1 to x10 moves it from 21 to 70
+    /// (docs/pop4/POP4_USB_PROTOCOL.md, section 8).
+    /// </summary>
+    /// <summary>
+    /// Scanning distances of the model. MetroY Pro: the app's own. POP 4: Revo Scan's range, 170-370 mm, with its
+    /// bands: too near below 230, excellent 230-280, good 280-320, far 320-350, too far above 350.
+    /// </summary>
+    public static ScanDistances Distances(this ScannerModel model) => model == ScannerModel.Pop4
+        ? new(170, 370, 230, 230, 320, 350, [170, 210, 250, 290, 330, 370])
+        : new(150, 450, 200, 250, 350, 400, [180, 240, 300, 360, 420, 500]);
+
+    /// <summary>Names of the object types General, Dark and Shiny in the model's own app (Revo Scan for the POP 4).</summary>
+    public static string[] ObjectTypeNames(this ScannerModel model) => model == ScannerModel.Pop4
+        ? ["Normal", "Dark/Black", "Metallic/Shiny"]
+        : ["General", "Dark", "Shiny"];
+
+    public static BrightnessControl Brightness(this ScannerModel model) => model == ScannerModel.Pop4
+        ? new("Gain", 16, 160, 4, v => $"x{v / 16.0:0.##}")
+        : new("Exposure", 100, 3000, 50, v => v.ToString());
 }
+
+/// <summary>
+/// Scanning distances (mm) of a model's line modes: the ends of the app's distance gauge, its zones (red below
+/// TooClose, yellow to CloseOk, green to FarOk, yellow to TooFar, red above) and the distance bands the laser
+/// calibration asks for (CalibrationEdges, one band between each pair).
+/// </summary>
+public sealed record ScanDistances(double Min, double Max, double TooClose, double CloseOk, double FarOk, double TooFar,
+    double[] CalibrationEdges);
+
+/// <summary>Label, range, slider step and display text of a model's brightness control (raw register values).</summary>
+public sealed record BrightnessControl(string Label, int Min, int Max, int Step, Func<int, string> Format);

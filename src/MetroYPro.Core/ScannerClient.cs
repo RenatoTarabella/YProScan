@@ -69,7 +69,8 @@ public sealed class ScannerClient : IDisposable
     {
         if (Model == ScannerModel.Pop4)
         {
-            await ArmPop4Async(mode, type, setMode, exposure ?? Pop4Exposure, log, ct);
+            // on the POP 4 the brightness control is the gain (ScannerModels.Brightness)
+            await ArmPop4Async(mode, type, setMode, exposure, log, ct);
             return;
         }
         int code = mode switch { ScanMode.Parallel => 11, ScanMode.Single => 9, _ => 7 };
@@ -104,9 +105,12 @@ public sealed class ScannerClient : IDisposable
     /// </summary>
     public static int DefaultExposure(ObjectType type) => Preset(type).R911;
 
-    /// <summary>Default exposure (0x911) of the model's laser modes for the object type.</summary>
-    public static int DefaultExposure(ObjectType type, ScannerModel model) =>
-        model == ScannerModel.Pop4 ? Pop4Exposure : DefaultExposure(type);
+    /// <summary>
+    /// Default value of the model's brightness control (ScannerModels.Brightness) in the laser modes for the object type:
+    /// exposure 0x911 on the MetroY Pro, gain 0x903 on the POP 4.
+    /// </summary>
+    public static int DefaultExposure(ObjectType type, ScannerModel model, ScanMode mode = ScanMode.Cross) =>
+        model == ScannerModel.Pop4 ? Pop4Preset(mode, type).Gain * 0x10 : DefaultExposure(type);
 
     /// <summary>
     /// Esposizione delle camere (0x911) a scansione in corso, con la luce dei marker adeguata (stessa sequenza
@@ -116,9 +120,11 @@ public sealed class ScannerClient : IDisposable
     {
         if (Model == ScannerModel.Pop4)
         {
-            // the POP 4's lights have their own brightness registers: no marker-light step
-            _pop4Last = _pop4Last is { } a ? a with { Exposure = value } : null;
-            await SendAsync(Isp($"0x911 {value}"), log, ct);
+            // the POP 4's slider is the camera gain (ScannerModels.Brightness), with the fill light of the scanner's map
+            _pop4Last = _pop4Last is { } a ? a with { Gain = value } : null;
+            await SendAsync(Isp($"0x903 0x{value:x}"), log, ct);
+            if (_pop4Last is { } last)
+                await SendAsync(Isp($"0xb07 {Pop4Fill(last.Type, value)}"), log, ct);
             return;
         }
         await SendAsync(Isp($"0x911 {value}"), log, ct);
@@ -151,7 +157,7 @@ public sealed class ScannerClient : IDisposable
         {
             // POP 4 resume after 0x483 not measured yet: arm the last mode again (Revo Scan repeats these writes too)
             if (_pop4Last is { } a)
-                await ArmPop4Async(a.Mode, a.Type, setMode: true, a.Exposure, log, ct);
+                await ArmPop4Async(a.Mode, a.Type, setMode: true, a.Gain, log, ct);
             return;
         }
         if (OldPause)
@@ -426,8 +432,8 @@ public sealed class ScannerClient : IDisposable
     /// the lights are pulsed inside it (0xb08); gain (0x903) and the light registers do.</summary>
     public const int Pop4Exposure = 500;
 
-    /// <summary>Last POP 4 arming, to resume after a pause.</summary>
-    sealed record Pop4Arming(ScanMode Mode, ObjectType Type, int Exposure);
+    /// <summary>Last POP 4 arming, to resume after a pause. Gain: register 0x903 (16 = x1).</summary>
+    sealed record Pop4Arming(ScanMode Mode, ObjectType Type, int Gain);
     Pop4Arming? _pop4Last;
 
     /// <summary>
@@ -453,35 +459,71 @@ public sealed class ScannerClient : IDisposable
         var stream = await resp.Content.ReadAsStreamAsync(ct);
         log?.Report("stream open");
         await SendAsync("zx_cmd.cgi?cam_type=mipi&set_trigger_mode=0", log, ct);
-        await ArmPop4Async(mode, ObjectType.General, setMode: true, Pop4Exposure, log, ct);
+        await ArmPop4Async(mode, ObjectType.General, setMode: true, null, log, ct);
         return stream;
     }
 
     /// <summary>
-    /// POP 4 light settings per object type: gain (0x903, x16), laser pulse length (0xb08), laser brightness (0x48d)
-    /// and blue fill brightness (0xb07). General = Revo Scan's values. Dark and Shiny are inferred from the USB
-    /// measurements (docs/pop4/POP4_USB_PROTOCOL.md, sections 7-8: 720 dim lines, 951 normal, 1366 saturated;
-    /// gain brightens almost linearly) and still to be tested on real objects.
+    /// POP 4 light per mode and object type, as Revo Scan writes them (its sdk.log, December 2026): gain (0x903, x16),
+    /// laser pulse length (0xb08, Revo Scan's laser power) and laser brightness (0x48d, 255 in Cross and 155 in Single
+    /// Line whatever the object). Cross, scanned in Revo Scan on 2026-12-15: Normal x1 951, Dark x3 1100,
+    /// Metallic/Shiny x1 1151. Single Line Metallic/Shiny was not in the log: it keeps Normal's laser.
     /// </summary>
-    static (int Gain, int B08, int Laser, int Fill) Pop4Preset(ScanMode mode, ObjectType type) => (mode, type) switch
+    static (int Gain, int Pulse, int Laser) Pop4Preset(ScanMode mode, ObjectType type) => (mode, type) switch
     {
-        (ScanMode.Single, ObjectType.Dark) => (3, 951, 255, 80),
-        (ScanMode.Single, ObjectType.Shiny) => (1, 720, 155, 20),
-        (ScanMode.Single, _) => (1, 720, 155, 40),
-        (_, ObjectType.Dark) => (3, 1366, 255, 80),
-        (_, ObjectType.Shiny) => (1, 720, 155, 20),
-        _ => (1, 951, 255, 40),
+        (ScanMode.Single, ObjectType.Dark) => (2, 759, 155),
+        (ScanMode.Single, _) => (1, 720, 155),
+        (_, ObjectType.Dark) => (3, 1100, 255),
+        (_, ObjectType.Shiny) => (1, 1151, 255),
+        _ => (1, 951, 255),
     };
 
     /// <summary>
-    /// The POP 4 arming sequence of Revo Scan (its log, sent over USB and Wi-Fi alike), in its order, with the object
-    /// type's values. 0x3001 selects the mode: 7 cross, 9 single line.
+    /// Range of the POP 4 laser pulse length (0xb08) in the line modes: what Revo Scan's laser power slider writes.
+    /// The app stays inside it.
     /// </summary>
-    async Task ArmPop4Async(ScanMode mode, ObjectType type, bool setMode, int exposure, IProgress<string>? log, CancellationToken ct)
+    public const int Pop4PulseMin = 704, Pop4PulseMax = 1202;
+
+    /// <summary>Default laser pulse length (0xb08) of the POP 4 for the mode and object type.</summary>
+    public static int Pop4DefaultPulse(ScanMode mode, ObjectType type) => Pop4Preset(mode, type).Pulse;
+
+    /// <summary>Laser pulse length chosen in the app for a mode and object type; null for the default.</summary>
+    public Func<ScanMode, ObjectType, int?>? Pop4LaserPulse { get; set; }
+
+    /// <summary>
+    /// Blue fill brightness (0xb07) for a gain, so markers stay about as bright when the gain changes: the scanner's
+    /// brightnessGainMap.json (lineGeneral, lineDark, lineReflect, gain x1 to x5). At x1 General is 40, as Revo Scan
+    /// writes it (the map says 60). Above x5 it falls as 1/gain.
+    /// </summary>
+    static int Pop4Fill(ObjectType type, int gainRegister)
+    {
+        int[] table = type switch
+        {
+            ObjectType.Dark => [20, 10, 6, 4, 3],
+            ObjectType.Shiny => [40, 20, 10, 7, 6],
+            _ => [40, 30, 15, 11, 9],
+        };
+        int g = Math.Max(1, (int)Math.Round(gainRegister / 16.0));
+        return g <= table.Length ? table[g - 1] : Math.Max(1, (int)Math.Round(table[^1] * (double)table.Length / g));
+    }
+
+    /// <summary>POP 4 laser power during a scan: only the pulse length, as Revo Scan's slider does.</summary>
+    public Task<bool> SetPop4LaserPulseAsync(int pulse, IProgress<string>? log = null, CancellationToken ct = default) =>
+        SendAsync(Isp($"0xb08 {Math.Clamp(pulse, Pop4PulseMin, Pop4PulseMax)}"), log, ct);
+
+    /// <summary>
+    /// The POP 4 arming sequence of Revo Scan (its log, sent over USB and Wi-Fi alike), in its order, with the object
+    /// type's values. 0x3001 selects the mode: 7 cross, 9 single line. gain: register 0x903 (16 = x1), null for the
+    /// object type's.
+    /// </summary>
+    async Task ArmPop4Async(ScanMode mode, ObjectType type, bool setMode, int? gain, IProgress<string>? log, CancellationToken ct)
     {
         if (!Model.Supports(mode))
             throw new NotSupportedException(Model.UnsupportedReason(mode));
-        var (gain, b08, laser, fill) = Pop4Preset(mode, type);
+        var (presetGain, presetPulse, laser) = Pop4Preset(mode, type);
+        int g = Math.Clamp(gain ?? presetGain * 0x10, 0x10, 0xA0);
+        int b08 = Math.Clamp(Pop4LaserPulse?.Invoke(mode, type) ?? presetPulse, Pop4PulseMin, Pop4PulseMax);
+        int fill = Pop4Fill(type, g);
         bool single = mode == ScanMode.Single;
         var seq = new List<string> { Isp(single ? "0x707 200 350" : "0x707 200 600") };
         if (setMode)
@@ -490,14 +532,14 @@ public sealed class ScannerClient : IDisposable
         seq.AddRange(
         [
             Isp("0xb03 0"), Isp("0x488 0"), Isp("0xb13 0"), Isp("0xb01 1"), Isp("0xb04 1"),
-            Isp($"0x903 0x{gain * 0x10:x}"), Isp("0x910 7000"), Isp($"0x911 {exposure}"),
+            Isp($"0x903 0x{g:x}"), Isp("0x910 7000"), Isp($"0x911 {Pop4Exposure}"),
             Isp($"0x48d {laser}"), Isp($"0xb08 {b08}"), Isp($"0xb07 {fill}"), Isp("0xb04 1"),
         ]);
         bool ok = true;
         foreach (var c in seq)
             ok &= await SendAsync(c, log, ct);
-        _pop4Last = new Pop4Arming(mode, type, exposure);
-        log?.Report($"POP 4 armed: {mode}, {type} (gain x{gain}, 0xb08 {b08}, laser 0x48d {laser}, fill 0xb07 {fill}, exposure 0x911 {exposure})"
+        _pop4Last = new Pop4Arming(mode, type, g);
+        log?.Report($"POP 4 armed: {mode}, {type} (gain x{g / 16.0:0.##}, 0xb08 {b08}, laser 0x48d {laser}, fill 0xb07 {fill}, exposure 0x911 {Pop4Exposure})"
             + (ok ? "" : "  !! some commands were not applied"));
     }
 

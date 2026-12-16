@@ -37,4 +37,4 @@ Cross frames alternate between the two families. An offline fit must use every f
 
 - **Cross misses the 80% "points explained" threshold** of `Result.Good`, by 0.6 points on this recording, so the app warns before saving. A live calibration over 18–50 cm may clear it. The planes themselves are complete and evenly spaced.
 - **Marker tracking is untested on the POP 4.** In the default light settings the board's markers look dark.
-- **Object-type presets are guesses.** Dark and Shiny use inferred POP 4 values and are still untested.
+- **Calibration distances.** The POP 4 asks for 17–37 cm, Revo Scan's range. The board may not fit in view at the near end; the result's rating does not depend on distance coverage.
