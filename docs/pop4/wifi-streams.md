@@ -24,7 +24,7 @@ All three settings commands use `cam_type=mipi`:
 
 ## Image layout inside a frame
 
-Images are stacked top to bottom. The layouts are the same as the USB buffers described in `POP4_USB_PROTOCOL.md`, section 5:
+Images are stacked top to bottom. The layouts are the same as the scanner's USB buffers:
 
 - **Cross and single line.** Image 1 is the left camera, image 2 the right camera. In cross mode, consecutive frames alternate between the two line directions; over USB we saw the same `0x3001 7` pattern.
 - **Hybrid.** Images 1–4: left dots, left lines, right dots, right lines.
@@ -53,7 +53,7 @@ The order that works:
 5. `set_trigger_mode=0`
 6. the arming registers
 
-Arming values are the POP 4 values Revo Scan sends, listed in `POP4_USB_PROTOCOL.md`, section 6. Do not use MetroY Pro values. `0x3001 11` (MetroY Pro parallel lines) has never been seen on a POP 4.
+Arming values are the POP 4 values Revo Scan sends, from its log (see Light presets below and `ScannerClient.ArmPop4Async`). Do not use MetroY Pro values. `0x3001 11` (MetroY Pro parallel lines) has never been seen on a POP 4.
 
 To end a scan: close the stream connection, then send `echo s 0x483 >/dev/rk_preisp`. Every test ended this way, and the scanner kept answering.
 
@@ -75,7 +75,7 @@ The PC was on Wi-Fi 6 (802.11ax).
 - **Colour camera stream** (`camera_id=50&type_id=20`): not tested.
 - **On-scanner depth.** Whether format 3 or 5 can carry depth computed by the scanner, as format 3 does on the MetroY Pro. In these tests, the slots that could hold it were empty.
 - **Exact frame rates per mode**, and which arming registers control them.
-- **Reboots.** None happened in 7 Wi-Fi stream tests. Over USB, the POP 4 sometimes reboots as a stream opens (`POP4_USB_PROTOCOL.md`, section 11).
+- **Reboots.** None happened in 7 Wi-Fi stream tests. Over USB, the POP 4 sometimes reboots as a stream opens.
 
 ## Light presets (from Revo Scan's log, 2026-12-15)
 

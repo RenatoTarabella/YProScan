@@ -91,7 +91,7 @@ public static class ScannerModels
     /// The register behind the app's brightness slider in the laser modes. MetroY Pro: camera exposure (0x911).
     /// POP 4: camera gain (0x903, 16 = x1, 0x10-0xA0). Its lights are pulsed inside the exposure, so 0x911 500 to 3000
     /// only moves the image from 21 to 24 (and slows the frames), while gain x1 to x10 moves it from 21 to 70
-    /// (docs/pop4/POP4_USB_PROTOCOL.md, section 8).
+    /// (measured on one POP 4, December 2026).
     /// </summary>
     public static BrightnessControl Brightness(this ScannerModel model) => model == ScannerModel.Pop4
         ? new("Gain", 16, 160, 4, v => $"x{v / 16.0:0.##}")
