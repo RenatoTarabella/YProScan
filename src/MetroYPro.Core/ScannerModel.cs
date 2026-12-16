@@ -57,8 +57,12 @@ public static class ScannerModels
     };
 
     /// <summary>
-    /// Whether the app ships laser planes for the model, used when the connected scanner has not been calibrated in
-    /// the app yet. Only for the MetroY Pro: every POP 4 must be calibrated in the app first.
+    /// Whether the app's bundled laser planes are also used for 3D when the connected scanner has not been calibrated
+    /// in the app yet. Only for the MetroY Pro: for the POP 4 they are only the starting point of the in-app
+    /// calibration, and every POP 4 is calibrated before it makes 3D.
     /// </summary>
     public static bool HasBundledPlanes(this ScannerModel model) => model == ScannerModel.MetroYPro;
+
+    /// <summary>Folder of the model's bundled laser planes under calib/ (the MetroY Pro's are at the top).</summary>
+    public static string CalibFolder(this ScannerModel model) => model == ScannerModel.Pop4 ? "pop4" : "";
 }

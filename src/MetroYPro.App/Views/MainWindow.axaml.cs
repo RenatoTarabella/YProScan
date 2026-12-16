@@ -92,7 +92,7 @@ public partial class MainWindow : Window
     };
 
     /// <summary>Piani laser forniti con l'app (quelli dello scanner su cui e' stata sviluppata): punto di partenza della taratura.</summary>
-    static string BundledPlanesFile(ScannerClient.ScanMode mode) => Path.Combine(AppContext.BaseDirectory, "calib", PlanesName(mode));
+    string BundledPlanesFile(ScannerClient.ScanMode mode) => Path.Combine(AppContext.BaseDirectory, "calib", _model.CalibFolder(), PlanesName(mode));
 
     /// <summary>
     /// Chiave dello scanner collegato: le prime 12 cifre dell'impronta del suo file di taratura delle camere
@@ -1972,19 +1972,18 @@ public partial class MainWindow : Window
         }
         if (!EnsurePipeline() || _cal is null)
             return;
-        if (!_model.HasBundledPlanes())
+        if (!File.Exists(BundledPlanesFile(CurrentMode)))
         {
-            // the fit starts from a calibration of the same mode (families and fan axis of the laser sheets): the
-            // bundled one is the MetroY Pro's, so the POP 4 needs its own starting planes first
+            // the fit starts from the bundled calibration of the same model and mode (families and fan axis of the lasers)
             await MessageDialog.AskAsync(this, "Calibrate lasers",
-                $"Laser calibration is not available for the {_model.Name()} yet.\n\nScans can be previewed and recorded.", "OK", null);
+                $"Laser calibration for this scan mode is not available on the {_model.Name()} yet.", "OK", null);
             return;
         }
         var mode = CurrentMode;
         string modeName = (ModeBox.SelectedItem as ComboBoxItem)?.Content as string ?? mode.ToString();
         bool go = await MessageDialog.AskAsync(this, "Calibrate lasers: " + modeName,
             "This measures where the laser sheets of your scanner are, for the " + modeName + " mode.\n\n" +
-            "1. Put the ceramic calibration board (white, with black dots) flat on a table.\n" +
+            "1. Put the calibration board that came with the scanner (white, with black dots) flat on a table.\n" +
             "2. Press Start and point the scanner at the board.\n" +
             "3. Move slowly closer and farther, between about 20 and 45 cm, and tilt the scanner a little. " +
             "Keep the board in view. The bar fills as the distances are covered.\n" +

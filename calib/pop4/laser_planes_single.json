@@ -1,0 +1,49 @@
+{
+ "mode": "single",
+ "frame": "left rectified camera (mm)",
+ "note": "POP 4 Single Line, starting plane for the in-app laser calibration. Calibrated in the app on 2026-12-15 on one POP 4 with its board at 26-44 cm: depth error on held-out frames 0.145 mm rms, board dot spacing 24.928 mm. Each POP 4 is calibrated in the app; this plane is never used for 3D (docs/pop4/laser-calibration.md).",
+ "planes": [
+  {
+   "family": "S",
+   "k": 0,
+   "theta": 0,
+   "n": [
+    0.9999811250479592,
+    -0.005912621241077189,
+    0.001670466365296886
+   ],
+   "d": -59.31475356701522,
+   "source": "ventaglio+lsq rms 0.026",
+   "points": 973227
+  }
+ ],
+ "depth_correction": {
+  "degree": 5,
+  "basis": "u^i v^j per i+j<=grado, i crescente",
+  "coefficients": {
+   "0": [
+    -130.32342878360978,
+    -119.06669075183693,
+    34.95655190844618,
+    12.612867553046094,
+    -54.620136576723674,
+    -29.367345438755702,
+    3314.481522910671,
+    2469.262180083396,
+    -406.8031977020767,
+    -137.4861583398832,
+    255.62876434571294,
+    -33527.312603864346,
+    -18957.71707104204,
+    1662.1828439022347,
+    421.47360586652724,
+    168395.13118248308,
+    63889.021198631504,
+    -2402.4128033177785,
+    -419542.90360438655,
+    -79800.12062018212,
+    414426.0349513634
+   ]
+  }
+ }
+}
