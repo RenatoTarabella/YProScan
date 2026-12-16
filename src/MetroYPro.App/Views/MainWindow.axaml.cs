@@ -2909,13 +2909,27 @@ public partial class MainWindow : Window
             Width = _settings.Width.Value;
             Height = _settings.Height.Value;
         }
-        if (_settings.Left is int left && _settings.Top is int top)
+        if (_settings.Left is int left && _settings.Top is int top && IsOnAScreen(new PixelPoint(left, top)))
         {
             WindowStartupLocation = WindowStartupLocation.Manual;
             Position = new PixelPoint(left, top);
         }
         if (_settings.Maximized)
             WindowState = WindowState.Maximized;
+    }
+
+    /// <summary>Whether a saved window position is on a monitor connected now (false if one was unplugged).</summary>
+    bool IsOnAScreen(PixelPoint p)
+    {
+        try
+        {
+            var all = Screens.All;
+            return all.Count == 0 || all.Any(s => s.WorkingArea.Contains(p));
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     void SaveBounds()
@@ -2927,6 +2941,14 @@ public partial class MainWindow : Window
             _settings.Top = Position.Y;
             _settings.Width = Width;
             _settings.Height = Height;
+        }
+        else if (WindowState == WindowState.Maximized && Screens.ScreenFromWindow(this) is { } screen
+                 && !(_settings.Left is int l && _settings.Top is int t && screen.WorkingArea.Contains(new PixelPoint(l, t))))
+        {
+            // maximized on another monitor than its last normal place: remember a point on that monitor, so the
+            // window opens and maximizes there next time
+            _settings.Left = screen.WorkingArea.X + 40;
+            _settings.Top = screen.WorkingArea.Y + 40;
         }
         _settings.UiScale = UiZoom.Scale;
         _settings.Save();
