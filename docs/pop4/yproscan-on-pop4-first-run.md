@@ -1,10 +1,14 @@
 # YProScan 0.3.3-alpha (Windows test build) on a POP 4: what the first run shows
 
+> **History.** This is the first run of the unmodified app on a POP 4, before POP 4 support. The open questions
+> below were answered later: see [wifi-streams.md](wifi-streams.md) for the stream formats and arming, and
+> [laser-calibration.md](laser-calibration.md) for the laser planes.
+
 **Result.** YProScan connected to the POP 4 over Wi-Fi and downloaded its camera calibration. The POP 4 accepted every command the app sent. But the scan and the laser calibration received **0 frames**, so no laser fired and no camera showed a picture.
 
 **Most likely cause.** The app asks for the MetroY Pro's stream format (1600×1200, display type 2), which is not in the POP 4's own list of formats. On the POP 4 the projector only runs while a stream is running (the same thing we saw over USB).
 
-**Sources.** The app's log, its saved files, and its README and licence. Copies are in `inputs/yproscan/`.
+**Sources.** The app's log, its saved files, and its README and licence.
 
 ## Where things are on Windows
 

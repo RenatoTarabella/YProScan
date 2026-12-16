@@ -21,8 +21,9 @@ public sealed class LaserCalibrator(StereoCalibration cal, double[]? distanceEdg
     readonly List<Pt> _pts = [];
     readonly List<double> _pitch = [];
     // distance bands (mm) to cover: the connected model's (ScannerModels.Distances); the MetroY Pro's by default
-    readonly double[] DistEdges = distanceEdges ?? [180, 240, 300, 360, 420, 500];
-    readonly int[] _distBins = new int[(distanceEdges ?? [180, 240, 300, 360, 420, 500]).Length - 1];
+    static readonly double[] DefaultEdges = [180, 240, 300, 360, 420, 500];
+    readonly double[] DistEdges = distanceEdges ?? DefaultEdges;
+    readonly int[] _distBins = new int[(distanceEdges ?? DefaultEdges).Length - 1];
     readonly int[] _tiltBins = new int[3];
     int _frame;
 

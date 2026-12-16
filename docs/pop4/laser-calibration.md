@@ -35,6 +35,6 @@ Cross frames alternate between the two families. An offline fit must use every f
 
 ## Open points
 
-- **Cross misses the 80% "points explained" threshold** of `Result.Good`, by 0.6 points on this recording, so the app warns before saving. A live calibration over 18–50 cm may clear it. The planes themselves are complete and evenly spaced.
-- **Marker tracking is untested on the POP 4.** In the default light settings the board's markers look dark.
+- **Cross misses the 80% "points explained" threshold** of `Result.Good` on the recording above, by 0.6 points, so the app warns before saving it. A later live calibration in the app (2026-12-15) was rated good: all 30 lasers, 0.244 mm rms on held-out frames (Single Line 0.148 mm). The planes themselves are complete and evenly spaced.
+- **The two Cross families disagree slightly.** After that live calibration, a scan rebuilt from family A's lines alone and from family B's alone gives two surfaces about 0.04 mm apart (median), below the 0.25 mm grid.
 - **Calibration distances.** The POP 4 asks for 17–37 cm, Revo Scan's range. The board may not fit in view at the near end; the result's rating does not depend on distance coverage.

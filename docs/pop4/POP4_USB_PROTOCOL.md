@@ -6,6 +6,8 @@ This was reverse-engineered from Revopoint's own SDK library and its logs, then 
 
 Not affiliated with or endorsed by Revopoint. These are interoperability notes from independent testing; use them at your own risk.
 
+Figures, all from one POP 4 on its calibration board: [scan modes](figures/1_scan_modes.jpg), [buffer layouts](figures/2_buffer_layouts.jpg), [lights](figures/3_lights.jpg), [exposure, gain and emitter controls](figures/4_controls.jpg).
+
 ## Contents
 
 1. [Evidence levels and safety](#1-evidence-levels-and-safety)

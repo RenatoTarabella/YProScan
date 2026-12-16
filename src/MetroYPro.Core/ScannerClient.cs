@@ -155,9 +155,10 @@ public sealed class ScannerClient : IDisposable
     {
         if (Model == ScannerModel.Pop4)
         {
-            // POP 4 resume after 0x483 not measured yet: arm the last mode again (Revo Scan repeats these writes too)
-            if (_pop4Last is { } a)
-                await ArmPop4Async(a.Mode, a.Type, setMode: true, a.Gain, log, ct);
+            // as Revo Scan resumes after its pause (0x483, the same as ours; its sdk.log, 2026-12-15): 0x701 1 restarts
+            // the stream, then the laser goes on. Without 0x701 1 no frame comes after the pause
+            await SendAsync(Isp("0x701 1"), log, ct);
+            await SendAsync(Isp("0xb04 1"), log, ct);
             return;
         }
         if (OldPause)
@@ -432,7 +433,7 @@ public sealed class ScannerClient : IDisposable
     /// the lights are pulsed inside it (0xb08); gain (0x903) and the light registers do.</summary>
     public const int Pop4Exposure = 500;
 
-    /// <summary>Last POP 4 arming, to resume after a pause. Gain: register 0x903 (16 = x1).</summary>
+    /// <summary>Last POP 4 arming: the object type sets the fill light when the gain changes. Gain: register 0x903 (16 = x1).</summary>
     sealed record Pop4Arming(ScanMode Mode, ObjectType Type, int Gain);
     Pop4Arming? _pop4Last;
 

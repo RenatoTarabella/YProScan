@@ -63,15 +63,17 @@ public static class ScannerModels
     /// </summary>
     public static bool HasBundledPlanes(this ScannerModel model) => model == ScannerModel.MetroYPro;
 
+    /// <summary>
+    /// Whether Shape tracking can be used on the model (in the modes that allow it). Not on the POP 4 yet: in Cross its
+    /// line direction flips every frame, and Shape tracking needs consecutive frames whose lines cross. Live, the PC
+    /// drops about half the frames, so neighbours often share a direction: on a recorded scan (2026-12-15) it tracked
+    /// 7 of 758 frames live, and offline 793 of 1648 with every frame but 2 of 824 with every second one.
+    /// </summary>
+    public static bool ShapeTrackingWorks(this ScannerModel model) => model != ScannerModel.Pop4;
+
     /// <summary>Folder of the model's bundled laser planes under calib/ (the MetroY Pro's are at the top).</summary>
     public static string CalibFolder(this ScannerModel model) => model == ScannerModel.Pop4 ? "pop4" : "";
 
-    /// <summary>
-    /// The register behind the app's brightness slider in the laser modes. MetroY Pro: camera exposure (0x911).
-    /// POP 4: camera gain (0x903, 16 = x1, 0x10-0xA0). Its lights are pulsed inside the exposure, so 0x911 500 to 3000
-    /// only moves the image from 21 to 24 (and slows the frames), while gain x1 to x10 moves it from 21 to 70
-    /// (docs/pop4/POP4_USB_PROTOCOL.md, section 8).
-    /// </summary>
     /// <summary>
     /// Scanning distances of the model. MetroY Pro: the app's own. POP 4: Revo Scan's range, 170-370 mm, with its
     /// bands: too near below 230, excellent 230-280, good 280-320, far 320-350, too far above 350.
@@ -85,6 +87,12 @@ public static class ScannerModels
         ? ["Normal", "Dark/Black", "Metallic/Shiny"]
         : ["General", "Dark", "Shiny"];
 
+    /// <summary>
+    /// The register behind the app's brightness slider in the laser modes. MetroY Pro: camera exposure (0x911).
+    /// POP 4: camera gain (0x903, 16 = x1, 0x10-0xA0). Its lights are pulsed inside the exposure, so 0x911 500 to 3000
+    /// only moves the image from 21 to 24 (and slows the frames), while gain x1 to x10 moves it from 21 to 70
+    /// (docs/pop4/POP4_USB_PROTOCOL.md, section 8).
+    /// </summary>
     public static BrightnessControl Brightness(this ScannerModel model) => model == ScannerModel.Pop4
         ? new("Gain", 16, 160, 4, v => $"x{v / 16.0:0.##}")
         : new("Exposure", 100, 3000, 50, v => v.ToString());

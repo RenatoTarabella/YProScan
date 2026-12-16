@@ -92,6 +92,19 @@ Revo Scan's object types for the POP 4 are Normal (0), Dark/Black (4) and Metall
 - **Laser auto-exposure:** Revo Scan has one for the line modes (`LaserAutoExposure`), which adjusts the laser during a scan.
 - **Scanning range:** 170–370 mm, with the bands too near (below 230), excellent (230–280), good (280–320), far (320–350) and too far (above 350).
 
+## Pause and resume
+
+Revo Scan pauses with `0x483` and resumes with `0x701 1`, then `0xb04 1` (laser on); its sdk.log, 2026-12-15. The
+HTTP stream stays open. `0x483` alone stops the frames: re-sending the arming registers does not bring them back, only
+`0x701 1` does (tested in the app on 2026-12-15).
+
+## Shape tracking
+
+Not used on the POP 4 yet: the app falls back to markers. In Cross the line direction flips every frame, and tracking on
+the shape needs consecutive frames whose lines cross. Live, the PC drops about half the frames, so neighbours often
+have the same direction. On one recorded scan: 7 of 758 frames tracked live; offline 793 of 1,648 with every frame,
+2 of 824 with every second frame.
+
 ## Frame trailer and the scanner's button (not implemented)
 
 - **Trailer:** over Wi-Fi each frame's JPEG is followed by a 100-byte trailer. It starts with `abcd`; byte 18 is the pattern index and bytes 20–23 the millisecond counter. Bytes 24–99 were zero in every frame recorded so far.

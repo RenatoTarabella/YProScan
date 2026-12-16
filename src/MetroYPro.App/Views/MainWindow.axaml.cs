@@ -165,9 +165,11 @@ public partial class MainWindow : Window
         // aggancio sulla forma: Full Field (nuvola densa) e Cross (le due famiglie di linee si incrociano da un
         // fotogramma all'altro, vedi LaserShapeTracker). Con le linee tutte parallele (Parallel, Single) un fotogramma
         // non tocca mai il precedente e il movimento non si puo' ricavare: li' restano i marker
-        bool shapeOk = mode is ScannerClient.ScanMode.FullField or ScannerClient.ScanMode.Cross;
+        bool shapeOk = mode is ScannerClient.ScanMode.FullField or ScannerClient.ScanMode.Cross && _model.ShapeTrackingWorks();
         ScanSession.ShapeTracking = TrackBox.SelectedIndex == 1 && shapeOk;
-        if (TrackBox.SelectedIndex == 1 && !shapeOk)
+        if (TrackBox.SelectedIndex == 1 && !_model.ShapeTrackingWorks())
+            Log($"Shape tracking does not work on the {_model.Name()} yet: using markers.");
+        else if (TrackBox.SelectedIndex == 1 && !shapeOk)
             Log("Shape tracking works only in Full Field and Cross Lines: using markers for Parallel and Single Line.");
         else if (TrackBox.SelectedIndex == 1 && mode == ScannerClient.ScanMode.Cross)
             Log("Shape tracking with Cross Lines (experimental): move slowly, keep the object in view (a bare flat surface cannot be tracked), and go back to an area already scanned if the tracking is lost.");
@@ -609,7 +611,6 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Sets the scanner model (client, exposure defaults) and says what the app can do with it.</summary>
     /// <summary>Distances to calibrate at, for the instructions ("20 and 45 cm"; the MetroY Pro's text as before).</summary>
     string CalibrationSpan(string between)
     {
@@ -619,6 +620,7 @@ public partial class MainWindow : Window
         return $"{e[0] / 10:0}{between}{e[^1] / 10:0} cm";
     }
 
+    /// <summary>Sets the scanner model (client, exposure defaults) and says what the app can do with it.</summary>
     void SetModel(ScannerModel model)
     {
         Distance.SetDistances(model.Distances());
@@ -2426,7 +2428,8 @@ public partial class MainWindow : Window
         ModeBox.SelectedIndex = (int)replayMode;
         if (replayObj is { } ro)
             ObjectBox.SelectedIndex = (int)ro;
-        bool shapeUsed = TrackBox.SelectedIndex == 1 && replayMode is ScannerClient.ScanMode.FullField or ScannerClient.ScanMode.Cross;
+        bool shapeUsed = TrackBox.SelectedIndex == 1 && replayMode is ScannerClient.ScanMode.FullField or ScannerClient.ScanMode.Cross
+            && _model.ShapeTrackingWorks();
         if (!shapeUsed)
             TrackBox.SelectedIndex = 0;                 // Parallel e Single: solo marker, e il menu lo dice
         Log($"Recording: {ModeName(replayMode)}{(replayObj is { } o2 && replayMode != ScannerClient.ScanMode.FullField ? ", " + o2 : "")}, tracking {(shapeUsed ? "Shape" : "Markers")}");

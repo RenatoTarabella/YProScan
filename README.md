@@ -58,6 +58,8 @@ Each scan mode (Cross, Parallel, Single) is calibrated once; the result is saved
 
 - No colour or texture.
 - No MetroY (non-Pro), MetroY Ultra, MetroX or other Revopoint scanners: only the **MetroY Pro**, over **Wi-Fi**.
+  The **POP 4** works too, experimentally: Cross Lines and Single Line over its Wi-Fi, after calibrating its lasers in
+  the app (no Full Field, VCSEL or Hybrid modes yet). See [docs/pop4](docs/pop4/laser-calibration.md).
 - No USB connection.
 - No firmware updates, and it never will: use Revopoint's software for that.
 - Full Field scanning without markers can lose tracking on plain, flat or round objects, or if you move fast.
