@@ -22,11 +22,15 @@ public static class LaserPeaks
     /// Soglie per il tipo di oggetto: su Dark le linee sul nero escono deboli (luminosita' 20-40) e con 40/18 si
     /// perdevano; 25/12 sulla Canon nera: punti sull'oggetto da 248 mila a 520 mila, stesso aggancio. Le variabili
     /// d'ambiente, se ci sono, vincono.
+    /// POP 4: 25/12 for every object type. Its images have a black level of 16, and on a Normal scan of a dark
+    /// controller 97% of the peaks at 30-40 (and 80% at 25-30) lay on continuous laser lines; with 40/18 the dark
+    /// surfaces were lost (docs/pop4/wifi-streams.md).
     /// </summary>
-    public static void ForObject(bool dark)
+    public static void ForObject(bool dark, ScannerModel model = ScannerModel.MetroYPro)
     {
-        MinValue = int.TryParse(Environment.GetEnvironmentVariable("METRO_PEAK_MIN"), out int pm) ? pm : dark ? 25 : 40;
-        MinContrast = int.TryParse(Environment.GetEnvironmentVariable("METRO_PEAK_CONTRAST"), out int pc) ? pc : dark ? 12 : 18;
+        bool low = dark || model == ScannerModel.Pop4;
+        MinValue = int.TryParse(Environment.GetEnvironmentVariable("METRO_PEAK_MIN"), out int pm) ? pm : low ? 25 : 40;
+        MinContrast = int.TryParse(Environment.GetEnvironmentVariable("METRO_PEAK_CONTRAST"), out int pc) ? pc : low ? 12 : 18;
     }
 
     public static List<Peak> Find(Mat rectified, int minValue = -1, int minContrast = -1, int halfWidth = 6)

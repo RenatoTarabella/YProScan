@@ -17,6 +17,9 @@ public sealed class ScannerClient : IDisposable
     public string Host { get; }
     string BaseUrl => $"http://{Host}/cgi-bin/";
 
+    /// <summary>Connected model: decides stream settings and register values (set after the calibration download).</summary>
+    public ScannerModel Model { get; set; } = ScannerModel.MetroYPro;
+
     public ScannerClient(string host = DefaultHost)
     {
         Host = host;
@@ -64,6 +67,12 @@ public sealed class ScannerClient : IDisposable
     public async Task ApplyScanSettingsAsync(ScanMode mode, ObjectType type, bool setMode, int? exposure = null,
         IProgress<string>? log = null, CancellationToken ct = default)
     {
+        if (Model == ScannerModel.Pop4)
+        {
+            // on the POP 4 the brightness control is the gain (ScannerModels.Brightness)
+            await ArmPop4Async(mode, type, setMode, exposure, log, ct);
+            return;
+        }
         int code = mode switch { ScanMode.Parallel => 11, ScanMode.Single => 9, _ => 7 };
         int modeB08 = mode switch { ScanMode.Parallel => 245, ScanMode.Single => 60, _ => 217 };
         var (r911, gain, _, rb08) = Preset(type);
@@ -97,11 +106,27 @@ public sealed class ScannerClient : IDisposable
     public static int DefaultExposure(ObjectType type) => Preset(type).R911;
 
     /// <summary>
+    /// Default value of the model's brightness control (ScannerModels.Brightness) in the laser modes for the object type:
+    /// exposure 0x911 on the MetroY Pro, gain 0x903 on the POP 4.
+    /// </summary>
+    public static int DefaultExposure(ObjectType type, ScannerModel model, ScanMode mode = ScanMode.Cross) =>
+        model == ScannerModel.Pop4 ? Pop4Preset(mode, type).Gain * 0x10 : DefaultExposure(type);
+
+    /// <summary>
     /// Esposizione delle camere (0x911) a scansione in corso, con la luce dei marker adeguata (stessa sequenza
     /// dell'avvio: 0xb04 1, 0xb07, 0xb04 0, pausa, 0xb04 1; il laser lampeggia un attimo).
     /// </summary>
     public async Task SetExposureAsync(int value, IProgress<string>? log = null, CancellationToken ct = default)
     {
+        if (Model == ScannerModel.Pop4)
+        {
+            // the POP 4's slider is the camera gain (ScannerModels.Brightness), with the fill light of the scanner's map
+            _pop4Last = _pop4Last is { } a ? a with { Gain = value } : null;
+            await SendAsync(Isp($"0x903 0x{value:x}"), log, ct);
+            if (_pop4Last is { } last)
+                await SendAsync(Isp($"0xb07 {Pop4Fill(last.Type, value)}"), log, ct);
+            return;
+        }
         await SendAsync(Isp($"0x911 {value}"), log, ct);
         await SendAsync(Isp("0xb04 1"), log, ct);
         await SendAsync(Isp($"0xb07 {MarkerLight(value)}"), log, ct);
@@ -128,6 +153,14 @@ public sealed class ScannerClient : IDisposable
 
     public async Task ResumeLightAsync(bool fullField, int exposure, IProgress<string>? log = null, CancellationToken ct = default)
     {
+        if (Model == ScannerModel.Pop4)
+        {
+            // as Revo Scan resumes after its pause (0x483, the same as ours; its sdk.log, 2026-12-15): 0x701 1 restarts
+            // the stream, then the laser goes on. Without 0x701 1 no frame comes after the pause
+            await SendAsync(Isp("0x701 1"), log, ct);
+            await SendAsync(Isp("0xb04 1"), log, ct);
+            return;
+        }
         if (OldPause)
         {
             if (fullField)
@@ -266,6 +299,8 @@ public sealed class ScannerClient : IDisposable
     /// </summary>
     public async Task<Stream> StartFullFieldAsync(int exposure, IProgress<string>? log = null, CancellationToken ct = default)
     {
+        if (!Model.Supports(ScanMode.FullField))
+            throw new NotSupportedException(Model.UnsupportedReason(ScanMode.FullField));
         await SendAsync("zx_cmd.cgi?system_cmd=echo%201%20>/dev/zx_misc", log, ct);
         await SendAsync("zx_cmd.cgi?system_cmd=SetCmd%20s%200x103%200", log, ct);
         await SendAsync("zx_cmd.cgi?close_stream_all", log, ct);
@@ -299,6 +334,8 @@ public sealed class ScannerClient : IDisposable
     /// </summary>
     public async Task<Stream> StartLaserScanAsync(ScanMode mode, IProgress<string>? log = null, CancellationToken ct = default)
     {
+        if (Model == ScannerModel.Pop4)
+            return await StartPop4LaserAsync(mode, log, ct);
         // la modalita' scelta va gia' nella sequenza di avvio: lo scanner la tiene (prova del 06/11/2026: i primi
         // fotogrammi erano ancora in Linea singola), mentre un secondo 0x03001 pochi secondi dopo il primo viene ignorato
         // prima l'avvio veloce (solo la modalita' scansione); se lo stream non parte, la sequenza completa
@@ -388,6 +425,123 @@ public sealed class ScannerClient : IDisposable
             list.Add((TimeSpan.Parse(parts[0]), path));
         }
         return list;
+    }
+
+    // ---------- POP 4 (docs/pop4/wifi-streams.md, tested live on 2026-12-15) ----------
+
+    /// <summary>Exposure (0x911) Revo Scan uses in the POP 4 laser modes. On the POP 4 it barely changes brightness:
+    /// the lights are pulsed inside it (0xb08); gain (0x903) and the light registers do.</summary>
+    public const int Pop4Exposure = 500;
+
+    /// <summary>Last POP 4 arming: the object type sets the fill light when the gain changes. Gain: register 0x903 (16 = x1).</summary>
+    sealed record Pop4Arming(ScanMode Mode, ObjectType Type, int Gain);
+    Pop4Arming? _pop4Last;
+
+    /// <summary>
+    /// POP 4 laser modes: 1280x1024 images, stream type 2, format 1, camera 33 type 20. Each frame is a JPEG 1280x2048,
+    /// left camera above and right below; in Cross the line direction flips every frame. Unlike the MetroY Pro the
+    /// scanner answers 503 to commands until the stream sends its first frame (0.5-5 s), so it is armed after that,
+    /// as Revo Scan does.
+    /// </summary>
+    async Task<Stream> StartPop4LaserAsync(ScanMode mode, IProgress<string>? log, CancellationToken ct)
+    {
+        if (!Model.Supports(mode))
+            throw new NotSupportedException(Model.UnsupportedReason(mode));
+        await SendAsync(Isp("0x483"), log, ct);
+        // close_stream_all only right before opening a stream (on the MetroY Pro, alone it makes the scanner reboot)
+        await SendAsync("zx_cmd.cgi?close_stream_all", log, ct);
+        await SendAsync("zx_cmd.cgi?cam_type=mipi&set_display_reso=1&&set_display_width=1280&&set_display_height=1024&&set_display_type=2", log, ct);
+        await SendAsync("zx_cmd.cgi?cam_type=mipi&set_depth_output_fmt=1", log, ct);
+        var req = new HttpRequestMessage(HttpMethod.Get, BaseUrl + "zx_media.cgi?camera_id=33&type_id=20");
+        log?.Report("stream requested");
+        // the headers come with the first frame
+        var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).WaitAsync(TimeSpan.FromSeconds(30), ct);
+        resp.EnsureSuccessStatusCode();
+        var stream = await resp.Content.ReadAsStreamAsync(ct);
+        log?.Report("stream open");
+        await SendAsync("zx_cmd.cgi?cam_type=mipi&set_trigger_mode=0", log, ct);
+        await ArmPop4Async(mode, ObjectType.General, setMode: true, null, log, ct);
+        return stream;
+    }
+
+    /// <summary>
+    /// POP 4 light per mode and object type, as Revo Scan writes them (its sdk.log, December 2026): gain (0x903, x16),
+    /// laser pulse length (0xb08, Revo Scan's laser power) and laser brightness (0x48d, 255 in Cross and 155 in Single
+    /// Line whatever the object). Cross, scanned in Revo Scan on 2026-12-15: Normal x1 951, Dark x3 1100,
+    /// Metallic/Shiny x1 1151. Single Line Metallic/Shiny was not in the log: it keeps Normal's laser.
+    /// </summary>
+    static (int Gain, int Pulse, int Laser) Pop4Preset(ScanMode mode, ObjectType type) => (mode, type) switch
+    {
+        (ScanMode.Single, ObjectType.Dark) => (2, 759, 155),
+        (ScanMode.Single, _) => (1, 720, 155),
+        (_, ObjectType.Dark) => (3, 1100, 255),
+        (_, ObjectType.Shiny) => (1, 1151, 255),
+        _ => (1, 951, 255),
+    };
+
+    /// <summary>
+    /// Range of the POP 4 laser pulse length (0xb08) in the line modes: what Revo Scan's laser power slider writes.
+    /// The app stays inside it.
+    /// </summary>
+    public const int Pop4PulseMin = 704, Pop4PulseMax = 1202;
+
+    /// <summary>Default laser pulse length (0xb08) of the POP 4 for the mode and object type.</summary>
+    public static int Pop4DefaultPulse(ScanMode mode, ObjectType type) => Pop4Preset(mode, type).Pulse;
+
+    /// <summary>Laser pulse length chosen in the app for a mode and object type; null for the default.</summary>
+    public Func<ScanMode, ObjectType, int?>? Pop4LaserPulse { get; set; }
+
+    /// <summary>
+    /// Blue fill brightness (0xb07) for a gain, so markers stay about as bright when the gain changes: the scanner's
+    /// brightnessGainMap.json (lineGeneral, lineDark, lineReflect, gain x1 to x5). At x1 General is 40, as Revo Scan
+    /// writes it (the map says 60). Above x5 it falls as 1/gain.
+    /// </summary>
+    static int Pop4Fill(ObjectType type, int gainRegister)
+    {
+        int[] table = type switch
+        {
+            ObjectType.Dark => [20, 10, 6, 4, 3],
+            ObjectType.Shiny => [40, 20, 10, 7, 6],
+            _ => [40, 30, 15, 11, 9],
+        };
+        int g = Math.Max(1, (int)Math.Round(gainRegister / 16.0));
+        return g <= table.Length ? table[g - 1] : Math.Max(1, (int)Math.Round(table[^1] * (double)table.Length / g));
+    }
+
+    /// <summary>POP 4 laser power during a scan: only the pulse length, as Revo Scan's slider does.</summary>
+    public Task<bool> SetPop4LaserPulseAsync(int pulse, IProgress<string>? log = null, CancellationToken ct = default) =>
+        SendAsync(Isp($"0xb08 {Math.Clamp(pulse, Pop4PulseMin, Pop4PulseMax)}"), log, ct);
+
+    /// <summary>
+    /// The POP 4 arming sequence of Revo Scan (its log, sent over USB and Wi-Fi alike), in its order, with the object
+    /// type's values. 0x3001 selects the mode: 7 cross, 9 single line. gain: register 0x903 (16 = x1), null for the
+    /// object type's.
+    /// </summary>
+    async Task ArmPop4Async(ScanMode mode, ObjectType type, bool setMode, int? gain, IProgress<string>? log, CancellationToken ct)
+    {
+        if (!Model.Supports(mode))
+            throw new NotSupportedException(Model.UnsupportedReason(mode));
+        var (presetGain, presetPulse, laser) = Pop4Preset(mode, type);
+        int g = Math.Clamp(gain ?? presetGain * 0x10, 0x10, 0xA0);
+        int b08 = Math.Clamp(Pop4LaserPulse?.Invoke(mode, type) ?? presetPulse, Pop4PulseMin, Pop4PulseMax);
+        int fill = Pop4Fill(type, g);
+        bool single = mode == ScanMode.Single;
+        var seq = new List<string> { Isp(single ? "0x707 200 350" : "0x707 200 600") };
+        if (setMode)
+            seq.Add(Isp(single ? "0x3001 9" : "0x3001 7"));
+        // blue fill on (0xb13 0 = blue, then 0xb01 1), white lights off (0xb03 0), laser on (0xb04 1)
+        seq.AddRange(
+        [
+            Isp("0xb03 0"), Isp("0x488 0"), Isp("0xb13 0"), Isp("0xb01 1"), Isp("0xb04 1"),
+            Isp($"0x903 0x{g:x}"), Isp("0x910 7000"), Isp($"0x911 {Pop4Exposure}"),
+            Isp($"0x48d {laser}"), Isp($"0xb08 {b08}"), Isp($"0xb07 {fill}"), Isp("0xb04 1"),
+        ]);
+        bool ok = true;
+        foreach (var c in seq)
+            ok &= await SendAsync(c, log, ct);
+        _pop4Last = new Pop4Arming(mode, type, g);
+        log?.Report($"POP 4 armed: {mode}, {type} (gain x{g / 16.0:0.##}, 0xb08 {b08}, laser 0x48d {laser}, fill 0xb07 {fill}, exposure 0x911 {Pop4Exposure})"
+            + (ok ? "" : "  !! some commands were not applied"));
     }
 
     public void Dispose() => _http.Dispose();

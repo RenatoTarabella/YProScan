@@ -92,7 +92,7 @@ public partial class MainWindow : Window
     };
 
     /// <summary>Piani laser forniti con l'app (quelli dello scanner su cui e' stata sviluppata): punto di partenza della taratura.</summary>
-    static string BundledPlanesFile(ScannerClient.ScanMode mode) => Path.Combine(AppContext.BaseDirectory, "calib", PlanesName(mode));
+    string BundledPlanesFile(ScannerClient.ScanMode mode) => Path.Combine(AppContext.BaseDirectory, "calib", _model.CalibFolder(), PlanesName(mode));
 
     /// <summary>
     /// Chiave dello scanner collegato: le prime 12 cifre dell'impronta del suo file di taratura delle camere
@@ -117,9 +117,21 @@ public partial class MainWindow : Window
     string? UserPlanesFile(ScannerClient.ScanMode mode) =>
         DeviceKey() is { } k ? Path.Combine(AppSettings.ConfigDirectory, "calib", k, PlanesName(mode)) : null;
 
-    /// <summary>Piani laser della modalita': la taratura fatta nell'app per questo scanner se c'e', altrimenti quelli forniti.</summary>
-    string PlanesFile(ScannerClient.ScanMode mode) =>
-        UserPlanesFile(mode) is { } u && File.Exists(u) ? u : BundledPlanesFile(mode);
+    /// <summary>Piani laser della modalita': la taratura fatta nell'app per questo scanner se c'e', altrimenti quelli forniti.
+    /// The bundled planes are the MetroY Pro's: other models get no fallback (the file does not exist until calibrated).</summary>
+    string PlanesFile(ScannerClient.ScanMode mode)
+    {
+        string? user = UserPlanesFile(mode);
+        if (user is not null && File.Exists(user))
+            return user;
+        return _model.HasBundledPlanes() ? BundledPlanesFile(mode) : user ?? "";
+    }
+
+    /// <summary>Whether laser planes exist for the mode (an in-app calibration, or the bundled ones of the model).</summary>
+    bool HasPlanes(ScannerClient.ScanMode mode) => File.Exists(PlanesFile(mode));
+
+    /// <summary>Scanner model, from the size of its cameras in camparam.yaml (connection or recording played).</summary>
+    ScannerModel _model = ScannerModel.MetroYPro;
 
     /// <summary>Piani della modalita' scelta nel processore (anche a scansione in corso); falso se non tarata.</summary>
     bool UsePlanesFor(ScannerClient.ScanMode mode)
@@ -153,13 +165,19 @@ public partial class MainWindow : Window
         // aggancio sulla forma: Full Field (nuvola densa) e Cross (le due famiglie di linee si incrociano da un
         // fotogramma all'altro, vedi LaserShapeTracker). Con le linee tutte parallele (Parallel, Single) un fotogramma
         // non tocca mai il precedente e il movimento non si puo' ricavare: li' restano i marker
-        bool shapeOk = mode is ScannerClient.ScanMode.FullField or ScannerClient.ScanMode.Cross;
+        bool shapeOk = mode is ScannerClient.ScanMode.FullField or ScannerClient.ScanMode.Cross && _model.ShapeTrackingWorks();
         ScanSession.ShapeTracking = TrackBox.SelectedIndex == 1 && shapeOk;
-        if (TrackBox.SelectedIndex == 1 && !shapeOk)
+        if (TrackBox.SelectedIndex == 1 && !_model.ShapeTrackingWorks())
+            Log($"Shape tracking does not work on the {_model.Name()} yet: using markers.");
+        else if (TrackBox.SelectedIndex == 1 && !shapeOk)
             Log("Shape tracking works only in Full Field and Cross Lines: using markers for Parallel and Single Line.");
         else if (TrackBox.SelectedIndex == 1 && mode == ScannerClient.ScanMode.Cross)
             Log("Shape tracking with Cross Lines (experimental): move slowly, keep the object in view (a bare flat surface cannot be tracked), and go back to an area already scanned if the tracking is lost.");
-        var planes = new LaserPlanes(PlanesFile(mode == ScannerClient.ScanMode.FullField ? ScannerClient.ScanMode.Cross : mode));
+        // planes of the mode; if the mode is not calibrated (only possible without bundled planes), any calibrated one:
+        // the session then only records (UsePlanesFor keeps the frames out of the reconstruction)
+        var want = mode == ScannerClient.ScanMode.FullField ? ScannerClient.ScanMode.Cross : mode;
+        var use = HasPlanes(want) ? want : Enum.GetValues<ScannerClient.ScanMode>().FirstOrDefault(HasPlanes, want);
+        var planes = new LaserPlanes(PlanesFile(use));
         // Single Line: ogni zona la linea la tocca una volta sola, il filtro "visto in 3 momenti" la scarterebbe
         return mode switch
         {
@@ -170,8 +188,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Chiave dell'esposizione salvata: per tipo di oggetto, a parte per la Full Field.</summary>
-    string ExposureKey => IsFullField ? "FullField" : CurrentObjectType.ToString();
-    int DefaultExposureNow => IsFullField ? ScannerClient.FullFieldExposure : ScannerClient.DefaultExposure(CurrentObjectType);
+    // POP 4: the gain (ScannerModels.Brightness), under its own keys
+    string ExposureKey => (_model == ScannerModel.Pop4 ? $"Pop4Gain.{CurrentMode}." : "") + (IsFullField ? "FullField" : CurrentObjectType.ToString());
+    int DefaultExposureNow => IsFullField ? ScannerClient.FullFieldExposure : ScannerClient.DefaultExposure(CurrentObjectType, _model, CurrentMode);
     readonly DispatcherTimer _exposureTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     bool _showingExposure;
     int CurrentExposure => (int)Math.Round(ExposureSlider.Value);
@@ -180,10 +199,29 @@ public partial class MainWindow : Window
     void ShowExposure()
     {
         _showingExposure = true;
-        ExposureSlider.Value = _settings.Exposure911.TryGetValue(ExposureKey, out int v) ? v : DefaultExposureNow;
-        ExposureText.Text = CurrentExposure.ToString();
+        var b = _model.Brightness();
+        ExposureLabel.Text = b.Label;
+        ExposureSlider.Minimum = b.Min;
+        ExposureSlider.Maximum = b.Max;
+        ExposureSlider.TickFrequency = b.Step;
+        ExposureSlider.Value = Math.Clamp(_settings.Exposure911.TryGetValue(ExposureKey, out int v) ? v : DefaultExposureNow, b.Min, b.Max);
+        ExposureText.Text = b.Format(CurrentExposure);
+        LaserPanel.IsVisible = _model == ScannerModel.Pop4 && !IsFullField;
+        LaserSlider.Value = _settings.Pop4LaserPulse.TryGetValue(LaserKey(CurrentMode, CurrentObjectType), out int p)
+            ? p : ScannerClient.Pop4DefaultPulse(CurrentMode, CurrentObjectType);
+        LaserText.Text = LaserPercent(CurrentLaser);
         _showingExposure = false;
     }
+
+    // POP 4 laser power: pulse length 0xb08, saved per mode and object type, shown as a share of Revo Scan's range
+    static string LaserKey(ScannerClient.ScanMode mode, ScannerClient.ObjectType type) => $"{mode}.{type}";
+    int CurrentLaser => (int)Math.Round(LaserSlider.Value);
+    readonly DispatcherTimer _laserTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    static string LaserPercent(int pulse) =>
+        $"{100.0 * (pulse - ScannerClient.Pop4PulseMin) / (ScannerClient.Pop4PulseMax - ScannerClient.Pop4PulseMin):0}%";
+
+    int? ChosenLaserPulse(ScannerClient.ScanMode mode, ScannerClient.ObjectType type) =>
+        _settings.Pop4LaserPulse.TryGetValue(LaserKey(mode, type), out int p) ? p : null;
 
     ScannerClient.ObjectType CurrentObjectType => (ScannerClient.ObjectType)Math.Clamp(ObjectBox.SelectedIndex, 0, 2);
 
@@ -360,6 +398,11 @@ public partial class MainWindow : Window
                 Log("Full Field uses a different stream: stop and start the scan to switch.");
                 return;
             }
+            if (!_model.Supports(CurrentMode))
+            {
+                Log(_model.UnsupportedReason(CurrentMode) + " Choose Cross Lines or Single Line.");
+                return;
+            }
             if (_cal is not null)
                 UsePlanesFor(CurrentMode);
             if (_runTask is not null && _client is { } c && _scanStreaming)
@@ -390,7 +433,7 @@ public partial class MainWindow : Window
                 return;
             _settings.Exposure911[ExposureKey] = CurrentExposure;
             _settings.Save();
-            ExposureText.Text = CurrentExposure.ToString();
+            ExposureText.Text = _model.Brightness().Format(CurrentExposure);
             // si manda l'ultimo valore dopo un attimo di pausa del cursore
             _exposureTimer.Stop();
             _exposureTimer.Start();
@@ -400,6 +443,30 @@ public partial class MainWindow : Window
             _exposureTimer.Stop();
             if (_runTask is not null && _client is { } c && _scanStreaming)
                 await c.SetExposureAsync(CurrentExposure, new Progress<string>(Log));
+        };
+        LaserSlider.ValueChanged += (_, _) =>
+        {
+            if (_showingExposure)
+                return;
+            _settings.Pop4LaserPulse[LaserKey(CurrentMode, CurrentObjectType)] = CurrentLaser;
+            _settings.Save();
+            LaserText.Text = LaserPercent(CurrentLaser);
+            _laserTimer.Stop();
+            _laserTimer.Start();
+        };
+        _laserTimer.Tick += async (_, _) =>
+        {
+            _laserTimer.Stop();
+            if (_runTask is not null && _client is { } c && _scanStreaming && _model == ScannerModel.Pop4)
+                await c.SetPop4LaserPulseAsync(CurrentLaser, new Progress<string>(Log));
+        };
+        LaserReset.Click += (_, _) =>
+        {
+            _settings.Pop4LaserPulse.Remove(LaserKey(CurrentMode, CurrentObjectType));
+            _settings.Save();
+            ShowExposure();
+            _laserTimer.Stop();
+            _laserTimer.Start();
         };
         ExposureReset.Click += (_, _) =>
         {
@@ -508,7 +575,7 @@ public partial class MainWindow : Window
             _settings.Save();
 
             _client?.Dispose();
-            _client = new ScannerClient(host);
+            _client = new ScannerClient(host) { Model = _model, Pop4LaserPulse = ChosenLaserPulse };
             Status("Connecting…");
 
             await RefreshTemperatureAsync(throwOnError: true);
@@ -524,6 +591,8 @@ public partial class MainWindow : Window
             Log($"Calibration downloaded to {Path.GetFullPath(DeviceFilesDir)}");
             _cal?.Dispose();
             _cal = null;            // si ricarica con il file appena scaricato
+            _proc = null;
+            SetModel(ScannerModels.FromCalibrationFile(Path.GetFullPath(DeviceFilesDir + "/data/camparam/camparam.yaml")));
 
             ScanButton.IsEnabled = true;
             CalibrateButton.IsEnabled = true;
@@ -533,13 +602,41 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             Status("Not connected");
-            Log("Connection failed: " + ex.Message + "  (are you on the MetroYPro-REVO-… Wi-Fi?)");
+            Log("Connection failed: " + ex.Message + "  (is this computer on the scanner's Wi-Fi network?)");
             ScanButton.IsEnabled = false;
         }
         finally
         {
             ConnectButton.IsEnabled = true;
         }
+    }
+
+    /// <summary>Distances to calibrate at, for the instructions ("20 and 45 cm"; the MetroY Pro's text as before).</summary>
+    string CalibrationSpan(string between)
+    {
+        if (_model != ScannerModel.Pop4)
+            return $"20{between}45 cm";
+        var e = _model.Distances().CalibrationEdges;
+        return $"{e[0] / 10:0}{between}{e[^1] / 10:0} cm";
+    }
+
+    /// <summary>Sets the scanner model (client, exposure defaults) and says what the app can do with it.</summary>
+    void SetModel(ScannerModel model)
+    {
+        Distance.SetDistances(model.Distances());
+        var names = model.ObjectTypeNames();
+        for (int i = 0; i < names.Length && i < ObjectBox.Items.Count; i++)
+            if (ObjectBox.Items[i] is ComboBoxItem item)
+                item.Content = names[i];
+        bool changed = model != _model;
+        _model = model;
+        if (_client is { } c)
+            c.Model = model;
+        if (changed)
+            ShowExposure();
+        Log($"Scanner: {model.Name()}" + (model == ScannerModel.MetroYPro ? "" :
+            ". Scan modes: Cross Lines and Single Line." + (HasPlanes(ScannerClient.ScanMode.Cross) || HasPlanes(ScannerClient.ScanMode.Single) ? ""
+                : " No laser calibration for this scanner yet: scans are previewed and recorded, the 3D view stays empty.")));
     }
 
     /// <summary>
@@ -594,14 +691,28 @@ public partial class MainWindow : Window
                 string yaml = Path.GetFullPath(Path.Combine(DeviceFilesDir, "data/camparam/camparam.yaml"));
                 _cal = new StereoCalibration(yaml);
                 Cloud.SetCamera(CameraOf(_cal));
-                var planes = new LaserPlanes(PlanesFile(ScannerClient.ScanMode.Cross));
-                _proc = new FrameProcessor(_cal, planes);
-                _procMode = ScannerClient.ScanMode.Cross;
+                var model = ScannerModels.FromImageSize(_cal.ImageSize.Width, _cal.ImageSize.Height);
+                if (model != _model)
+                    SetModel(model);
                 _ffProc = new FullFieldProcessor(_cal);
+                // Cross planes as before, else those of the mode; none at all (a POP 4 not calibrated yet): preview and
+                // recording only
+                var first = new[] { ScannerClient.ScanMode.Cross, CurrentMode }.FirstOrDefault(HasPlanes, (ScannerClient.ScanMode)(-1));
+                if ((int)first < 0)
+                {
+                    _proc = null;
+                    _session = null;
+                    Log($"Reconstruction not available: no laser calibration for this {_model.Name()} yet. Calibration {yaml}");
+                    return true;
+                }
+                var planes = new LaserPlanes(PlanesFile(first));
+                _proc = new FrameProcessor(_cal, planes);
+                _procMode = first;
                 _session = CreateSession(CurrentMode);
                 Log($"Reconstruction ready: {planes.Count} laser planes, calibration {yaml}");
             }
-            _session ??= CreateSession(CurrentMode);
+            if (_proc is not null)
+                _session ??= CreateSession(CurrentMode);
             return true;
         }
         catch (Exception ex)
@@ -1651,6 +1762,12 @@ public partial class MainWindow : Window
         }
         if (_client is null)
             return;
+        if (!_model.Supports(CurrentMode))
+        {
+            await MessageDialog.AskAsync(this, "Scan mode not supported",
+                _model.UnsupportedReason(CurrentMode) + "\n\nChoose Cross Lines or Single Line.", "OK", null);
+            return;
+        }
         // una scansione nuova butta via quella che c'e' (non con "Add to current scan", che la tiene)
         bool adding = AddScanBox.IsChecked == true && _session is { HasData: true } && !_projectFromShape;
         if (!adding && !await ConfirmDiscardAsync("start a new scan",
@@ -1915,19 +2032,26 @@ public partial class MainWindow : Window
         }
         if (!EnsurePipeline() || _cal is null)
             return;
+        if (!File.Exists(BundledPlanesFile(CurrentMode)))
+        {
+            // the fit starts from the bundled calibration of the same model and mode (families and fan axis of the lasers)
+            await MessageDialog.AskAsync(this, "Calibrate lasers",
+                $"Laser calibration for this scan mode is not available on the {_model.Name()} yet.", "OK", null);
+            return;
+        }
         var mode = CurrentMode;
         string modeName = (ModeBox.SelectedItem as ComboBoxItem)?.Content as string ?? mode.ToString();
         bool go = await MessageDialog.AskAsync(this, "Calibrate lasers: " + modeName,
             "This measures where the laser sheets of your scanner are, for the " + modeName + " mode.\n\n" +
-            "1. Put the ceramic calibration board (white, with black dots) flat on a table.\n" +
+            "1. Put the calibration board that came with the scanner (white, with black dots) flat on a table.\n" +
             "2. Press Start and point the scanner at the board.\n" +
-            "3. Move slowly closer and farther, between about 20 and 45 cm, and tilt the scanner a little. " +
+            $"3. Move slowly closer and farther, between about {CalibrationSpan(" and ")}, and tilt the scanner a little. " +
             "Keep the board in view. The bar fills as the distances are covered.\n" +
             "4. It stops by itself when it has enough, or press Finish.\n\n" +
             "It takes about a minute. Each scan mode is calibrated separately.", "Start");
         if (!go)
             return;
-        _calibrator = new LaserCalibrator(_cal);
+        _calibrator = new LaserCalibrator(_cal, _model.Distances().CalibrationEdges);
         _calPending = null;
         _calWantParity = 0;
         _runCts = new CancellationTokenSource();
@@ -1990,7 +2114,7 @@ public partial class MainWindow : Window
             {
                 await MessageDialog.AskAsync(this, "Calibration failed",
                     calibrator.BoardFrames < 30
-                        ? "The calibration board was recognised in too few frames.\n\nMake sure the whole board with its black dots is in view, well lit by the scanner, at 20-45 cm."
+                        ? $"The calibration board was recognised in too few frames.\n\nMake sure the whole board with its black dots is in view, well lit by the scanner, at {CalibrationSpan("-")}."
                         : "Not enough laser points on the board. Keep the laser lines on the board and try again.", "OK", null);
             }
             else
@@ -2058,8 +2182,9 @@ public partial class MainWindow : Window
                 string hint = !double.IsNaN(calibrator.LastDistance) && calibrator.BoardFrames > 0
                     ? $"Board at {calibrator.LastDistance / 10:0} cm, tilt {calibrator.LastTilt:0}°. "
                     : "Board not seen yet: put all its black dots in view. ";
-                // quali distanze mancano: 18-24, 24-30, 30-36, 36-42, 42-50 cm
-                string[] ranges = ["18-24", "24-30", "30-36", "36-42", "42-50"];
+                // distance bands still missing (cm), from the connected model's bands
+                var e = _model.Distances().CalibrationEdges;
+                string[] ranges = [.. Enumerable.Range(0, e.Length - 1).Select(i => $"{e[i] / 10:0}-{e[i + 1] / 10:0}")];
                 var missing = ranges.Where((_, i) => !done[i]).ToArray();
                 CalibText.Text = hint + (missing.Length == 0 ? "Distances covered: now tilt the scanner." : "Still needed (cm): " + string.Join(", ", missing));
             });
@@ -2119,7 +2244,7 @@ public partial class MainWindow : Window
             var objType = CurrentObjectType;
             int exposure = CurrentExposure;
             Markers.FindThreshold = Markers.ThresholdFor(objType == ScannerClient.ObjectType.Shiny);
-            LaserPeaks.ForObject(objType == ScannerClient.ObjectType.Dark);
+            LaserPeaks.ForObject(objType == ScannerClient.ObjectType.Dark, _model);
             if (ff)
                 Status("Starting Full Field (the first frame takes 5-15 s)…");
             await using var stream = ff
@@ -2303,14 +2428,15 @@ public partial class MainWindow : Window
         ModeBox.SelectedIndex = (int)replayMode;
         if (replayObj is { } ro)
             ObjectBox.SelectedIndex = (int)ro;
-        bool shapeUsed = TrackBox.SelectedIndex == 1 && replayMode is ScannerClient.ScanMode.FullField or ScannerClient.ScanMode.Cross;
+        bool shapeUsed = TrackBox.SelectedIndex == 1 && replayMode is ScannerClient.ScanMode.FullField or ScannerClient.ScanMode.Cross
+            && _model.ShapeTrackingWorks();
         if (!shapeUsed)
             TrackBox.SelectedIndex = 0;                 // Parallel e Single: solo marker, e il menu lo dice
         Log($"Recording: {ModeName(replayMode)}{(replayObj is { } o2 && replayMode != ScannerClient.ScanMode.FullField ? ", " + o2 : "")}, tracking {(shapeUsed ? "Shape" : "Markers")}");
         NewSession(replayMode);
         _replayRun = true;
         Markers.FindThreshold = Markers.ThresholdFor(_project.Contains("_shiny"));
-        LaserPeaks.ForObject((replayObj ?? CurrentObjectType) == ScannerClient.ObjectType.Dark);
+        LaserPeaks.ForObject((replayObj ?? CurrentObjectType) == ScannerClient.ObjectType.Dark, _model);
         if (!UsePlanesFor(replayMode))
             Log($"No laser plane calibration for {replayMode}: the 3D view stays empty.");
         _runCts = new CancellationTokenSource();
@@ -2845,13 +2971,27 @@ public partial class MainWindow : Window
             Width = _settings.Width.Value;
             Height = _settings.Height.Value;
         }
-        if (_settings.Left is int left && _settings.Top is int top)
+        if (_settings.Left is int left && _settings.Top is int top && IsOnAScreen(new PixelPoint(left, top)))
         {
             WindowStartupLocation = WindowStartupLocation.Manual;
             Position = new PixelPoint(left, top);
         }
         if (_settings.Maximized)
             WindowState = WindowState.Maximized;
+    }
+
+    /// <summary>Whether a saved window position is on a monitor connected now (false if one was unplugged).</summary>
+    bool IsOnAScreen(PixelPoint p)
+    {
+        try
+        {
+            var all = Screens.All;
+            return all.Count == 0 || all.Any(s => s.WorkingArea.Contains(p));
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     void SaveBounds()
@@ -2863,6 +3003,14 @@ public partial class MainWindow : Window
             _settings.Top = Position.Y;
             _settings.Width = Width;
             _settings.Height = Height;
+        }
+        else if (WindowState == WindowState.Maximized && Screens.ScreenFromWindow(this) is { } screen
+                 && !(_settings.Left is int l && _settings.Top is int t && screen.WorkingArea.Contains(new PixelPoint(l, t))))
+        {
+            // maximized on another monitor than its last normal place: remember a point on that monitor, so the
+            // window opens and maximizes there next time
+            _settings.Left = screen.WorkingArea.X + 40;
+            _settings.Top = screen.WorkingArea.Y + 40;
         }
         _settings.UiScale = UiZoom.Scale;
         _settings.Save();

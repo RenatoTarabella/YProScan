@@ -23,6 +23,7 @@
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
     <None Include="..\..\calib\laser_planes*.json" Exclude="..\..\calib\laser_planes_culla.json;..\..\calib\laser_planes_tavola_piani.json;..\..\calib\laser_planes_20261105.json;..\..\calib\laser_planes_20261106_34piani.json" LinkBase="calib" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\calib\pop4\laser_planes*.json" LinkBase="calib\pop4" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

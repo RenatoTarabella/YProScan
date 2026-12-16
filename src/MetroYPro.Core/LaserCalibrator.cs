@@ -14,17 +14,19 @@ namespace MetroYPro.Core;
 /// 3. I laser non sono piani perfetti: per ognuno una correzione della profondita', polinomio in (u, v), a giri.
 /// Stesso metodo degli script del 05-06/11/2026 (tools/cross_fan_fit.py, fit_depth_correction_iter.py).
 /// </summary>
-public sealed class LaserCalibrator(StereoCalibration cal)
+public sealed class LaserCalibrator(StereoCalibration cal, double[]? distanceEdges = null)
 {
     readonly record struct Pt(int Frame, float U, float V, float X, float Y, float Z);
 
     readonly List<Pt> _pts = [];
     readonly List<double> _pitch = [];
-    readonly int[] _distBins = new int[DistEdges.Length - 1];
+    // distance bands (mm) to cover: the connected model's (ScannerModels.Distances); the MetroY Pro's by default
+    static readonly double[] DefaultEdges = [180, 240, 300, 360, 420, 500];
+    readonly double[] DistEdges = distanceEdges ?? DefaultEdges;
+    readonly int[] _distBins = new int[(distanceEdges ?? DefaultEdges).Length - 1];
     readonly int[] _tiltBins = new int[3];
     int _frame;
 
-    static readonly double[] DistEdges = [180, 240, 300, 360, 420, 500];
     const int BinTarget = 25;
     const int MaxPoints = 6_000_000;
     /// <summary>

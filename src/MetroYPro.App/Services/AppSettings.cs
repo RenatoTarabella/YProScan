@@ -81,6 +81,8 @@ public sealed class AppSettings
     public int ScanMode { get; set; }
     /// <summary>Esposizione (0x911) scelta per ogni tipo di oggetto: General, Dark, Shiny.</summary>
     public Dictionary<string, int> Exposure911 { get; set; } = new();
+    /// <summary>POP 4 laser power (pulse length 0xb08) chosen for each mode and object type, as "Cross.Dark".</summary>
+    public Dictionary<string, int> Pop4LaserPulse { get; set; } = new();
 
     public string ScannerHost { get; set; } = MetroYPro.Core.ScannerClient.DefaultHost;
 
