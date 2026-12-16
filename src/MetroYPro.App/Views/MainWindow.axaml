@@ -221,6 +221,12 @@
                   <ComboBoxItem Content="Fill small (≤ 30 mm)" />
                   <ComboBoxItem Content="Fill all (watertight)" />
                 </ComboBox>
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="label" Text="Loose pieces" />
+                  <TextBlock Grid.Column="1" x:Name="LooseText" Classes="value" />
+                </Grid>
+                <Slider x:Name="LooseSlider" Minimum="0" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True"
+                        ToolTip.Tip="Pieces of the mesh not joined to the rest and smaller than this go away: specks of noise and the remains of the markers. Lower it if a small part of the object goes missing (the top of a joystick seen only from above); 0 keeps them all." />
                 <CheckBox x:Name="PlateBox" Content="Remove plate" />
                 <CheckBox x:Name="LevelBox" Content="Level on marker plate"
                           ToolTip.Tip="The marker plate becomes the ground: the model stands upright in the view and in the exported files (Z up, plate at Z = 0)." />

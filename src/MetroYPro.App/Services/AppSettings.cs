@@ -64,6 +64,8 @@ public sealed class AppSettings
     public int MeshHoles { get; set; }
     /// <summary>Levigatura della mesh: 0 nessuna, 1 leggera, 2 media, 3 forte.</summary>
     public int MeshSmooth { get; set; } = 1;
+    /// <summary>Loose pieces of the mesh smaller than this (mm) are taken away; 0 = keep them all.</summary>
+    public double MeshLoosePieces { get; set; } = MetroYPro.Core.MeshBuilder.SmallPartSize;
     /// <summary>Togli la piastra dei marker dalla nuvola e dalla mesh.</summary>
     public bool RemovePlate { get; set; } = true;
     public bool ShowMesh { get; set; }
