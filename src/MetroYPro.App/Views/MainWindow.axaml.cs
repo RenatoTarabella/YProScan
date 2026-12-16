@@ -69,7 +69,7 @@ public partial class MainWindow : Window
     // mesh: rifatta solo se cambiano nuvola, ritocchi, dettaglio o chiusura dei buchi
     TriMesh? _mesh;
     (int Version, int Edit, double Cell, int Options) _meshKey = (-1, -1, 0, 0);
-    static readonly double[] Cells = [0.25, 0.35, 0.5, 0.75, 1.0, 1.5, 2.0];
+    static readonly double[] Cells = [0.15, 0.25, 0.35, 0.5, 0.75, 1.0, 1.5, 2.0];
     static readonly int[] SmoothPasses = [0, 2, 6, 15];
 
     // buchi chiusi a mano sulla mesh mostrata: restano finche' la mesh non viene rifatta. Per annullare basta ricordare
@@ -230,6 +230,7 @@ public partial class MainWindow : Window
         };
         UndoScanButton.Click += async (_, _) => await UndoScanAsync();
         ExportButton.Click += async (_, _) => await ExportAsync();
+        RebuildButton.Click += async (_, _) => await RebuildWithAllFramesAsync();
         MeshButton.Click += async (_, _) => await ExportMeshAsync();
         FolderButton.Click += async (_, _) => await PickFolderAsync();
         ToolTip.SetTip(FolderButton, _settings.CaptureDirectory);
@@ -274,7 +275,24 @@ public partial class MainWindow : Window
         };
         DeleteSelButton.Click += async (_, _) => await DeleteSelectedAsync();
         InvertSelButton.Click += (_, _) => Cloud.InvertSelection();
-        NoiseButton.Click += async (_, _) => await SelectByAsync("Remove noise", e => e.Isolated());
+        NoiseButton.Click += async (_, _) => await SelectNoiseAsync();
+        NoiseSlider.Value = Math.Clamp(_settings.NoiseLevel, NoiseSlider.Minimum, NoiseSlider.Maximum);
+        ShowNoiseThreshold();
+        _noiseTimer.Tick += async (_, _) =>
+        {
+            _noiseTimer.Stop();
+            _settings.NoiseLevel = (int)Math.Round(NoiseSlider.Value);
+            _settings.Save();
+            // the noise shown follows the slider, as long as the cloud is the one it was picked on
+            if (_noiseFor is { } nf && ReferenceEquals(nf.Edit, _edit) && nf.Version == _edit?.Version)
+                await SelectNoiseAsync();
+        };
+        NoiseSlider.ValueChanged += (_, _) =>
+        {
+            ShowNoiseThreshold();
+            _noiseTimer.Stop();
+            _noiseTimer.Start();
+        };
         LargestButton.Click += async (_, _) => await SelectByAsync("Keep largest part", e => e.OutsideLargestPart());
         MergeButton.Click += async (_, _) => await MergeAsync();
         MergeUndoPickButton.Click += (_, _) => Cloud.UndoPairPick();
@@ -410,12 +428,14 @@ public partial class MainWindow : Window
             _exposureTimer.Start();
         };
         DetailBox.SelectedIndex = Math.Max(0, Array.IndexOf(Cells, _settings.MeshCell));
+        ExtremeNote.IsVisible = MeshCell < 0.2;
         SmoothBox.SelectedIndex = Math.Clamp(_settings.MeshSmooth, 0, SmoothPasses.Length - 1);
         HolesBox.SelectedIndex = Math.Clamp(_settings.MeshHoles, 0, 2);
         ViewModeBox.SelectedIndex = _settings.ShowMesh ? 1 : 0;
         ViewModeBox.SelectionChanged += async (_, _) => await OnMeshOptionsChanged();
         DetailBox.SelectionChanged += async (_, _) =>
         {
+            ExtremeNote.IsVisible = MeshCell < 0.2;
             await ApplyResolutionAsync();
             await OnMeshOptionsChanged();
         };
@@ -489,6 +509,9 @@ public partial class MainWindow : Window
             bool canUndo = _undoable && !_undoScanBusy && (_runTask is null || _scanRun || _replayRun);
             if (UndoScanButton.IsEnabled != canUndo)
                 UndoScanButton.IsEnabled = canUndo;
+            bool canRebuild = _rebuildDir is not null && _runTask is null && !_rebuildBusy && !_undoScanBusy;
+            if (RebuildButton.IsEnabled != canRebuild)
+                RebuildButton.IsEnabled = canRebuild;
         };
         _distanceTimer.Start();
         Closing += OnClosing;
@@ -618,6 +641,7 @@ public partial class MainWindow : Window
         if (_runTask is not null)
             return;
         _session = _proc is null ? null : CreateSession(mode);
+        _rebuildDir = null;
         _sessionMode = mode;
         ShowModeResolution();
         _shownVersion = -1;
@@ -665,6 +689,9 @@ public partial class MainWindow : Window
             return;
         }
         _undoScanBusy = true;
+        // the recording still has the undone seconds: no rebuild from it
+        _runUndone |= _scanRun;
+        _rebuildDir = null;
         try
         {
             // i fotogrammi in coda sono degli stessi secondi che si stanno togliendo
@@ -827,11 +854,68 @@ public partial class MainWindow : Window
         if (_edit is not { } e)
             return;
         Cloud.SetPoints(e.Xyz, e.Normals);
+        _ = SizePointsAsync(e.Xyz, Cloud.PointsVersion);
         var sz = e.OrientedSize();
         SizeText.Text = e.Count < 3 ? "Size: —" : $"Size: {sz[0]:0.0} × {sz[1]:0.0} × {sz[2]:0.0} mm";
         if (_session is { } s)
             ScanStats.Text = $"processed {s.Frames}  tracked {s.Posed}  markers {s.MarkerCount}  points {e.Count:N0}";
         UpdateEditUi();
+    }
+
+    /// <summary>Spacing of the cloud around each point of the cloud shown (CloudSpacing): point sizes, then noise.</summary>
+    (float[] Xyz, float[] Spacing)? _spacing;
+    readonly DispatcherTimer _noiseTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    /// <summary>The cloud (and its version) the noise shown selected was picked on.</summary>
+    (EditableCloud Edit, int Version)? _noiseFor;
+    /// <summary>The recording being played (for Rebuild with all frames when it ends).</summary>
+    string? _replayDir;
+
+    /// <summary>The spacing around each point of xyz, if already counted for these very points.</summary>
+    float[]? SpacingOf(float[] xyz) => _spacing is { } sp && ReferenceEquals(sp.Xyz, xyz) ? sp.Spacing : null;
+
+    void ShowNoiseThreshold() => NoiseText.Text = $"{NoiseSlider.Value:0} of 10";
+
+    /// <summary>
+    /// The slider (1-10, right = more noise) as the distance off the surface that counts as noise, in spacings of the
+    /// cloud there (EditableCloud.OffSurface): 3 down to 0.25, the same ratio for each step; 5 = 1 spacing. On a POP 4
+    /// Dark cloud at 0.15 mm (2026-12-15): 1 spacing 0.85% of the points, 0.5 spacing 1.6%.
+    /// </summary>
+    double NoiseThreshold => 3.0 * Math.Pow(0.25 / 3.0, (Math.Round(NoiseSlider.Value) - 1) / 9.0);
+
+    /// <summary>
+    /// Select noise: the isolated points (fewer than 8 neighbours within 2 mm, as always) and the ones off the surface
+    /// around them by more than the threshold, in point spacings (EditableCloud.OffSurface).
+    /// </summary>
+    async Task SelectNoiseAsync()
+    {
+        if (_edit is not { } e)
+            return;
+        double threshold = NoiseThreshold;
+        var spacing = SpacingOf(e.Xyz);
+        if (await SelectByAsync("Select noise", c =>
+        {
+            var iso = c.Isolated();
+            var off = c.OffSurface(spacing, threshold);
+            for (int i = 0; i < iso.Length; i++)
+                iso[i] |= off[i];
+            return iso;
+        }))
+            _noiseFor = (e, e.Version);
+    }
+
+    /// <summary>After the scan, points drawn as big as the cloud's spacing around them (EditableCloud.PointSizes).</summary>
+    async Task SizePointsAsync(float[] xyz, int pointsVersion)
+    {
+        try
+        {
+            var spacing = await Task.Run(() => CloudSpacing.Of(xyz));
+            _spacing = (xyz, spacing);
+            Cloud.SetPointSizes(EditableCloud.PointSizes(spacing), pointsVersion);
+        }
+        catch (Exception ex)
+        {
+            Log("Point sizes: " + ex.Message);
+        }
     }
 
     void UpdateEditUi()
@@ -869,16 +953,40 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Pulizia: seleziona i punti da togliere (si vedono in rosso), poi Delete li toglie.</summary>
-    async Task SelectByAsync(string what, Func<EditableCloud, bool[]> pick)
+    /// <summary>
+    /// Selects the points pick finds, on a snapshot of the cloud as it is now (an edit replaces the arrays, it does not
+    /// change them). If the cloud changed meanwhile (a Delete while the noise slider was still working, 2026-12-15:
+    /// the indexes of the old cloud ran past the new one and the app closed) the selection is dropped. True = selected.
+    /// </summary>
+    async Task<bool> SelectByAsync(string what, Func<EditableCloud, bool[]> pick)
     {
         if (_edit is not { } e)
-            return;
+            return false;
         SetViewToCloud();
         Status(what + "…");
-        var sel = await Task.Run(() => pick(e));
-        Cloud.Select(sel);
-        Log($"{what}: {sel.Count(b => b):N0} points selected. Press Delete to remove them.");
-        Status(_client is null ? "Not connected" : "Connected");
+        int version = e.Version;
+        var snapshot = new EditableCloud(e.Xyz, e.Normals);
+        try
+        {
+            var sel = await Task.Run(() => pick(snapshot));
+            if (!ReferenceEquals(_edit, e) || e.Version != version)
+            {
+                Log($"{what}: the cloud changed meanwhile, nothing selected.");
+                return false;
+            }
+            Cloud.Select(sel);
+            Log($"{what}: {sel.Count(b => b):N0} points selected. Press Delete to remove them.");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log($"{what}: {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            Status(_client is null ? "Not connected" : "Connected");
+        }
     }
 
     void SetViewToCloud()
@@ -908,6 +1016,7 @@ public partial class MainWindow : Window
             var (xyz, nrm) = await Task.Run(() => Ply.Load(path));
             NewSession();
             _session = null;                        // niente scansione dietro: si lavora solo sulla nuvola
+            _rebuildDir = null;
             _project = Path.GetFileNameWithoutExtension(path);
             _edit = new EditableCloud(xyz, nrm ?? await Task.Run(() => EditableCloud.EstimateNormals(xyz)));
             ShowEdit();
@@ -1229,6 +1338,7 @@ public partial class MainWindow : Window
             return;
         var (tx, tn) = CloudAlign.Transform(j.Bx, j.Bn, pose);
         j.Edit.Append(tx, tn);
+        _rebuildDir = null;
         _dirty = true;
         string how = j.Manual is { } m
             ? $"by {Cloud.PairPicksB.Count} picked pairs (residual {m.PickRms:0.00} mm)"
@@ -1304,6 +1414,178 @@ public partial class MainWindow : Window
         Log((redo ? "Redo" : "Undo") + $": {_edit.Count:N0} points.");
         ShowEdit();
         await UpdateMeshViewAsync();
+    }
+
+    /// <summary>METRO_FULL_REBUILD=0 hides the rebuild from every recorded frame.</summary>
+    static readonly bool FullRebuild = Environment.GetEnvironmentVariable("METRO_FULL_REBUILD") != "0";
+
+    /// <summary>Whether the scan running now started a new session (not "Add to current scan").</summary>
+    bool _runFresh;
+    /// <summary>Whether "Undo last 5 s" was used during the scan running now: its frames are still in the recording.</summary>
+    bool _runUndone;
+    /// <summary>Recording that "Rebuild with all frames" can use for the scan on screen; null when there is none.</summary>
+    string? _rebuildDir;
+    bool _rebuildBusy;
+
+    /// <summary>
+    /// At the end of a recorded scan: whether "Rebuild with all frames" can use the recording. Live, the PC skips the
+    /// frames it cannot keep up with (about half on a POP 4 in Cross: 4858 of 8415 in a 90 s scan); the recording has
+    /// them all. Not after "Add to current scan" (the earlier passes are not in this recording) nor after
+    /// "Undo last 5 s" (the undone seconds are).
+    /// </summary>
+    /// <summary>
+    /// After a scan or a playback that ran to the end: offers "Rebuild with all frames" if frames were skipped. dir: the
+    /// frames (the recording being made, or the one played).
+    /// </summary>
+    void OfferRebuild(string? dir)
+    {
+        _rebuildDir = null;
+        if (!FullRebuild || dir is null || _session is not { } s || s.Frames == 0 || ProcDropped == 0
+            || _sessionMode == ScannerClient.ScanMode.FullField)
+            return;
+        if (!_runFresh || _runUndone)
+        {
+            Log($"Rebuild with all frames not available: {(_runUndone ? "\"Undo last 5 s\" was used" : "the scan was added to an earlier one")}.");
+            return;
+        }
+        _rebuildDir = dir;
+        Log($"{ProcDropped} frames were skipped live: \"Rebuild with all frames\" builds the scan again from all of them (clean up first if you want: the removed areas stay removed).");
+    }
+
+    /// <summary>
+    /// The scan again from every recorded frame: the extraction on every core, the tracking frame by frame in order,
+    /// then the usual optimization. The live cloud stays on screen until the new one is ready. Areas removed from the
+    /// cloud stay removed: a new point goes if the nearest point of the old cloud was a removed one (new areas, with
+    /// no old point near, stay); it is one edit, Undo brings them back. Tested on 2026-12-15 on POP 4 scans: 8415
+    /// frames in 83 s (live 3557), 2985 frames in 40 s with 40% more points.
+    /// </summary>
+    async Task RebuildWithAllFramesAsync()
+    {
+        if (_rebuildBusy || _runTask is not null || _rebuildDir is not { } dir || _proc is not { } proc || _session is not { } live)
+            return;
+        var files = Directory.GetFiles(dir, "f*.jpg").Order().ToArray();
+        if (files.Length <= live.Frames)
+        {
+            Log("Rebuild with all frames: the recording has no frames the scan does not use already.");
+            _rebuildDir = null;
+            return;
+        }
+        _rebuildBusy = true;
+        SetRunning(true, RebuildButton, "Rebuilding…");
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            // the cloud before, and which of its points were removed by hand (the edited cloud keeps the others as they were)
+            float[]? before = null;
+            bool[]? removed = null;
+            if (_edit is { } ed && _editFromVersion == live.Version && ed.Count > 0)
+            {
+                var (bx, _) = await Task.Run(live.GetCloud);
+                var keptSet = new HashSet<(float, float, float)>();
+                for (int i = 0; i < ed.Count; i++)
+                    keptSet.Add((ed.Xyz[3 * i], ed.Xyz[3 * i + 1], ed.Xyz[3 * i + 2]));
+                removed = new bool[bx.Length / 3];
+                int nRemoved = 0;
+                for (int i = 0; i < removed.Length; i++)
+                    if (!keptSet.Contains((bx[3 * i], bx[3 * i + 1], bx[3 * i + 2])))
+                    {
+                        removed[i] = true;
+                        nRemoved++;
+                    }
+                if (nRemoved > 0)
+                    before = bx;
+                else
+                    removed = null;
+            }
+            var fresh = CreateSession(_sessionMode);
+            double offset = _timeOffset;
+            await Task.Run(() =>
+            {
+                static (long Index, double Time) NameOf(string f)
+                {
+                    var n = Path.GetFileNameWithoutExtension(f);
+                    int u = n.IndexOf('_');
+                    return (long.Parse(n[1..u], CultureInfo.InvariantCulture), double.Parse(n[(u + 1)..], CultureInfo.InvariantCulture));
+                }
+                // a block at a time: extraction on every core, then the tracking frame by frame in order
+                const int Block = 256;
+                var data = new FrameData?[Block];
+                for (int start = 0; start < files.Length; start += Block)
+                {
+                    int n = Math.Min(Block, files.Length - start);
+                    Parallel.For(0, n, i =>
+                    {
+                        var (index, time) = NameOf(files[start + i]);
+                        var d = proc.Process(File.ReadAllBytes(files[start + i]), time + offset);
+                        d.Index = index;
+                        data[i] = d;
+                    });
+                    for (int i = 0; i < n; i++)
+                        fresh.Add(data[i]!);
+                    int done = start + n;
+                    Dispatcher.UIThread.Post(() => Status($"Rebuilding the scan from all {files.Length} frames… {100 * done / files.Length}%"));
+                }
+            });
+            if (!ReferenceEquals(live, _session))
+                return;
+            Log($"Rebuilt from every recorded frame in {sw.Elapsed.TotalSeconds:0.0} s: {files.Length} frames (live: {live.Frames}), {fresh.Posed} tracked before the optimization.");
+            _session = fresh;
+            _rebuildDir = null;
+            _edit = null;                   // its removed areas are applied again below
+            _shownVersion = -1;
+            _editFromVersion = -1;
+            await FinishSessionAsync();
+            if (before is not null && removed is not null && _edit is { } ne && ReferenceEquals(fresh, _session))
+            {
+                var keep = await Task.Run(() => KeepOutsideRemoved(ne.Xyz, before, removed, 2 * fresh.Voxel));
+                int gone = ne.Keep(keep);
+                ShowEdit();
+                Log($"Areas removed before the rebuild removed again: {gone:N0} points (Undo brings them back).");
+            }
+        }
+        catch (Exception ex)
+        {
+            Log("Rebuild with all frames failed, the scan stays as it was: " + ex.Message);
+        }
+        finally
+        {
+            _rebuildBusy = false;
+            SetRunning(false, RebuildButton, RebuildText);
+            await AfterRunAsync();
+            Status(_client is null ? "Not connected" : "Connected");
+        }
+    }
+
+    const string RebuildText = "⟳ Rebuild with all frames";
+
+    /// <summary>
+    /// For each point of the new cloud: false if the nearest point of the old cloud (within reach mm) is a removed one.
+    /// Points with no old point near (areas the rebuild adds) are kept.
+    /// </summary>
+    static bool[] KeepOutsideRemoved(float[] xyz, float[] before, bool[] removed, double reach)
+    {
+        var grid = new SpatialGrid(before, reach);
+        var keep = new bool[xyz.Length / 3];
+        double r2 = reach * reach;
+        Parallel.For(0, keep.Length, i =>
+        {
+            double px = xyz[3 * i], py = xyz[3 * i + 1], pz = xyz[3 * i + 2];
+            int best = -1;
+            double bd = r2;
+            grid.ForNeighbors(px, py, pz, j =>
+            {
+                double dx = before[3 * j] - px, dy = before[3 * j + 1] - py, dz = before[3 * j + 2] - pz;
+                double d = dx * dx + dy * dy + dz * dz;
+                if (d < bd)
+                {
+                    bd = d;
+                    best = j;
+                }
+                return true;
+            });
+            keep[i] = best < 0 || !removed[best];
+        });
+        return keep;
     }
 
     async Task FinishSessionAsync()
@@ -1684,12 +1966,15 @@ public partial class MainWindow : Window
             _timeOffset = cur.LastTime + 5;
             AddScanBox.IsChecked = false;
             Log($"Adding a pass to the current scan ({cur.Frames} frames so far).");
+            _runFresh = false;
         }
         else
         {
             _timeOffset = 0;
             NewSession();
+            _runFresh = true;
         }
+        _runUndone = false;
 
         _runCts = new CancellationTokenSource();
         ResetCounters();
@@ -1862,6 +2147,7 @@ public partial class MainWindow : Window
             await Task.Run(() => content = ProjectFile.Load(path, m => made.GetValueOrDefault(Math.Clamp(m, 0, 3)), out session));
             NewSession((ScannerClient.ScanMode)Math.Clamp(content.Mode, 0, 3));
             _session = session;
+            _rebuildDir = null;
             _sessionMode = (ScannerClient.ScanMode)Math.Clamp(content.Mode, 0, 3);
             ShowModeResolution();
             _projectFromShape = content.Shape;
@@ -2181,6 +2467,7 @@ public partial class MainWindow : Window
             try { await client.StopLightAsync(); } catch (Exception ex) { Log("stop: " + ex.Message); }
             Log($"Scan stopped: {_frames} frames, {ProcDropped} skipped by reconstruction" + (_recordDir is null ? "" : $" in {_recordDir}"));
             await FinishSessionAsync();
+            OfferRebuild(_recordDir);
             _runTask = null;
             _scanRun = false;
             _paused = false;
@@ -2316,6 +2603,9 @@ public partial class MainWindow : Window
         _runCts = new CancellationTokenSource();
         ResetCounters();
         _recordDir = null;
+        _replayDir = dir;
+        _runFresh = true;                               // a playback always starts a new scan
+        _runUndone = false;
         SetRunning(true, ReplayButton, "■ Stop playback");
         Cloud.SetMesh(null);
         Log($"Playing {files.Length} frames from {dir}");
@@ -2435,6 +2725,8 @@ public partial class MainWindow : Window
             PlayProgress.IsVisible = false;
             Log($"Playback finished: {_frames} frames, {ProcCount} processed");
             await FinishSessionAsync();
+            // played to the end (stopped earlier, the rebuild would add the frames that were not wanted)
+            OfferRebuild(ct.IsCancellationRequested ? null : _replayDir);
             _runTask = null;
             _replayRun = false;
             SetRunning(false, ReplayButton, "Play recording…");

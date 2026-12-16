@@ -140,6 +140,8 @@
             </Grid>
             <Button x:Name="UndoScanButton" Content="↶ Undo last 5 s (⌫)" IsEnabled="False"
                     ToolTip.Tip="Remove the last 5 seconds of the scan (key Backspace or Z); each press removes 5 more. Works while scanning, while paused and right after the scan. The tracking goes on from the last frame kept." />
+            <Button x:Name="RebuildButton" Content="⟳ Rebuild with all frames" IsEnabled="False"
+                    ToolTip.Tip="During the scan the computer skips the frames it cannot keep up with. With Keep recording on, this builds the scan again from every recorded frame: more coverage, it takes about as long as the scan. Clean up first if you want: the removed areas stay removed." />
           </StackPanel>
           <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="6,4,6,6">
@@ -198,8 +200,9 @@
                   <ComboBoxItem Content="Mesh" />
                 </ComboBox>
                 <TextBlock Classes="label" Text="Resolution" />
-                <ComboBox x:Name="DetailBox" SelectedIndex="0"
+                <ComboBox x:Name="DetailBox" SelectedIndex="1"
                           ToolTip.Tip="Point spacing of cloud and mesh. Finer = more detail, more points. Changing it rebuilds the cloud from the frames (edits are lost).">
+                  <ComboBoxItem Content="Extreme (0.15 mm)" />
                   <ComboBoxItem Content="Ultra (0.25 mm)" />
                   <ComboBoxItem Content="High (0.35 mm)" />
                   <ComboBoxItem Content="Standard (0.5 mm)" />
@@ -208,6 +211,8 @@
                   <ComboBoxItem Content="Very low (1.5 mm)" />
                   <ComboBoxItem Content="Minimal (2 mm)" />
                 </ComboBox>
+                <TextBlock x:Name="ExtremeNote" Classes="hint" Foreground="#E0A040" TextWrapping="Wrap" IsVisible="False"
+                           Text="Extreme is finer than one pass of the laser lines covers in most places: expect noise. Scan slowly or make more passes, then use Select noise." />
                 <TextBlock Classes="label" Text="Smoothing" />
                 <ComboBox x:Name="SmoothBox" SelectedIndex="1">
                   <ComboBoxItem Content="None" />
@@ -242,7 +247,13 @@
                   <Button x:Name="DeleteSelButton" Content="Delete" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Delete the selected points (Del)" />
                   <Button Grid.Column="2" x:Name="InvertSelButton" Content="Invert" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Invert the selection" />
                 </Grid>
-                <Button x:Name="NoiseButton" Content="Remove noise" ToolTip.Tip="Select isolated points (fewer than 8 neighbours within 2 mm)" />
+                <Button x:Name="NoiseButton" Content="Select noise" ToolTip.Tip="Select stray points: the ones floating alone, and the ones sticking out of the surface around them. Press Delete to remove them." />
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="label" Text="Noise selection" />
+                  <TextBlock Grid.Column="1" x:Name="NoiseText" Classes="value" />
+                </Grid>
+                <Slider x:Name="NoiseSlider" Minimum="1" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True"
+                        ToolTip.Tip="Left: only the points that clearly stick out. Right: also the ones just off the surface (more noise goes, but fine detail can too). With noise selected, moving it updates the selection." />
                 <Button x:Name="LargestButton" Content="Keep largest part" ToolTip.Tip="Select everything outside the largest connected part" />
                 <ToggleButton x:Name="FillHoleButton" Content="Fill hole (click)" IsEnabled="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                               ToolTip.Tip="With Show = Mesh: move the mouse near the border of a hole (it turns white, with its size) and click to fill it. Undo removes the last fill. The fills are exported with the mesh; they are lost when the mesh is rebuilt (resolution, smoothing, holes or cloud changed)." />

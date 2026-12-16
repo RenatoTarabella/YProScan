@@ -69,6 +69,8 @@ public sealed class AppSettings
     public bool ShowMesh { get; set; }
     /// <summary>Piatto dei marker orizzontale nella vista e nei file esportati.</summary>
     public bool LevelOnPlate { get; set; } = true;
+    /// <summary>Select noise: how much counts as noise, 1 (only what clearly sticks out) to 10.</summary>
+    public int NoiseLevel { get; set; } = 5;
     /// <summary>Durante la scansione la vista segue lo scanner: 0 no, 1 attorno al modello, 2 dalla camera dello scanner.</summary>
     public int FollowMode { get; set; } = 2;
     /// <summary>Tipo di oggetto: 0 normale, 1 scuro, 2 lucido.</summary>
