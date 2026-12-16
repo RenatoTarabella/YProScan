@@ -52,9 +52,11 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
     int _pointCount, _meshIndexCount;
     int _lPos, _lNrm, _liveCount, _liveVer = -1;       // anteprima dal vivo (punti aggiunti dopo l'ultima nuvola)
     bool _pointHasN;
-    int _pointsVer = -1, _selVer = -1, _meshVer = -1;
+    int _pointsVer = -1, _selVer = -1, _meshVer = -1, _sizesVer = -1;
+    int _pSize;
+    bool _pointHasSize;
 
-    const int APos = 0, ANrm = 1, ASel = 2;
+    const int APos = 0, ANrm = 1, ASel = 2, ASize = 3;
 
     public void Request() => RequestNextFrameRendering();
 
@@ -84,10 +86,10 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
             }
             if (_meshProg == 0)
                 throw new InvalidOperationException("shaders: " + err);
-            int* b = stackalloc int[8];
-            _genBuffers(8, b);
+            int* b = stackalloc int[9];
+            _genBuffers(9, b);
             (_pPos, _pNrm, _pSel, _mPos, _mNrm, _mIdx) = (b[0], b[1], b[2], b[3], b[4], b[5]);
-            (_lPos, _lNrm) = (b[6], b[7]);
+            (_lPos, _lNrm, _pSize) = (b[6], b[7], b[8]);
             _ok = true;
             owner.GlReady = true;
             owner.ReportRenderer($"3D view: OpenGL {Str(GL_VERSION)} ({Str(GL_RENDERER)})");
@@ -98,15 +100,15 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
             owner.GlReady = false;
             owner.ReportRenderer("3D view: OpenGL not available, drawing in software (" + ex.Message + ")");
         }
-        _pointsVer = _selVer = _meshVer = _liveVer = -1;
+        _pointsVer = _selVer = _meshVer = _liveVer = _sizesVer = -1;
     }
 
     protected override void OnOpenGlDeinit(GlInterface gl)
     {
         if (!_ok)
             return;
-        int* b = stackalloc int[8] { _pPos, _pNrm, _pSel, _mPos, _mNrm, _mIdx, _lPos, _lNrm };
-        _deleteBuffers(8, b);
+        int* b = stackalloc int[9] { _pPos, _pNrm, _pSel, _mPos, _mNrm, _mIdx, _lPos, _lNrm, _pSize };
+        _deleteBuffers(9, b);
         if (_vao != 0)
         {
             int vao = _vao;
@@ -198,6 +200,13 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
             if (_pointCount > 0)
             {
                 Bind(_pSel, ASel, 1, GL_UNSIGNED_BYTE, true);
+                if (_pointHasSize)
+                    Bind(_pSize, ASize, 1, GL_FLOAT, false);
+                else
+                {
+                    _disableAttrib(ASize);
+                    _attrib1f(ASize, PointCloudView.DefaultPointSize);
+                }
                 _drawArrays(GL_POINTS, 0, _pointCount);
             }
             if (_liveCount > 0)
@@ -207,12 +216,15 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
                 Bind(_lNrm, ANrm, 3, GL_FLOAT, false);
                 _disableAttrib(ASel);
                 _attrib1f(ASel, 0);
+                _disableAttrib(ASize);
+                _attrib1f(ASize, PointCloudView.DefaultPointSize);
                 _drawArrays(GL_POINTS, 0, _liveCount);
             }
         }
         _disableAttrib(APos);
         _disableAttrib(ANrm);
         _disableAttrib(ASel);
+        _disableAttrib(ASize);
         _bindBuffer(GL_ARRAY_BUFFER, 0);
         _useProgram(0);
         _disable(GL_DEPTH_TEST);
@@ -244,6 +256,14 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
             if (_pointHasN)
                 Data(_pNrm, n);
             _selVer = -1;
+        }
+        if (owner.SizesVersion != _sizesVer)
+        {
+            _sizesVer = owner.SizesVersion;
+            var s = owner.GlSizes;
+            _pointHasSize = s.Length == _pointCount && s.Length > 0;
+            if (_pointHasSize)
+                Data(_pSize, s);
         }
         if (owner.SelectionVersion != _selVer)
         {
@@ -349,7 +369,7 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
 
     // luce da sopra a sinistra verso la scena, piu' riempimento verso chi guarda (come il disegno software)
     const string PointVs = """
-        attribute vec3 aPos; attribute vec3 aNrm; attribute float aSel;
+        attribute vec3 aPos; attribute vec3 aNrm; attribute float aSel; attribute float aSize;
         uniform mat4 uMvp; uniform mat3 uRot; uniform vec3 uCenter; uniform float uDist; uniform float uF;
         uniform float uHasN; uniform vec2 uDepth;
         varying vec3 vCol;
@@ -357,7 +377,8 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
             vec3 v = uRot * (aPos - uCenter);
             float zc = v.z + uDist;
             gl_Position = uMvp * vec4(v, 1.0);
-            gl_PointSize = clamp(ceil(1.25 * uF / max(zc, 1.0)), 1.0, 6.0);
+            // aSize: diameter of the point (mm), from the density of the cloud around it after the scan
+            gl_PointSize = clamp(ceil(aSize * uF / max(zc, 1.0)), 1.0, 6.0);
             float li = 0.75;
             if (uHasN > 0.5) {
                 vec3 n = uRot * aNrm;
@@ -416,6 +437,7 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
         BindAttrib(p, APos, "aPos");
         BindAttrib(p, ANrm, "aNrm");
         BindAttrib(p, ASel, "aSel");
+        BindAttrib(p, ASize, "aSize");
         _linkProgram(p);
         _deleteShader(v);
         _deleteShader(f);

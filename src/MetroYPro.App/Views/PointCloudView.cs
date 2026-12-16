@@ -36,6 +36,7 @@ public sealed class PointCloudView : Panel
 
     float[] _pts = [];
     float[] _nrm = [];
+    float[] _size = [];                                 // point diameter (mm) of each point; empty = DefaultPointSize
     TriMesh? _mesh;
     double _cx, _cy, _cz, _radius = 100;
     double _yaw, _pitch, _dist = 300, _panX, _panY;
@@ -206,10 +207,12 @@ public sealed class PointCloudView : Panel
     // dati per la scheda video: cosa e' cambiato dall'ultimo invio
     internal float[] GlPoints => _pts;
     internal float[] GlNormals => _nrm;
+    internal float[] GlSizes => _size;
+    internal int SizesVersion { get; private set; }
     internal bool[] GlSelection => _sel;
     internal TriMesh? GlMesh => _mesh;
     internal float[] GlMeshNormals => _meshNrm;
-    internal int PointsVersion { get; private set; }
+    public int PointsVersion { get; private set; }
     internal int SelectionVersion { get; private set; }
     internal int MeshVersion { get; private set; }
 
@@ -224,6 +227,22 @@ public sealed class PointCloudView : Panel
         return (ViewMatrix(), _cx, _cy, _cz, _dist, _radius, f, ox, oy);
     }
 
+    /// <summary>Point diameter (mm) without sizes of their own: during the scan, and in the live preview.</summary>
+    public const float DefaultPointSize = 1.25f;
+
+    /// <summary>
+    /// A diameter (mm) for each point of the cloud on screen (EditableCloud.PointSizes), for the points given to
+    /// SetPoints at version pointsVersion; ignored if the points have changed since.
+    /// </summary>
+    public void SetPointSizes(float[] sizes, int pointsVersion)
+    {
+        if (pointsVersion != PointsVersion || sizes.Length != _pts.Length / 3)
+            return;
+        _size = sizes;
+        SizesVersion++;
+        Redraw();
+    }
+
     /// <summary>Nuovi punti (x,y,z consecutivi, mm). La vista si centra da sola la prima volta.</summary>
     public void SetPoints(float[] xyz, float[]? normals = null)
     {
@@ -231,6 +250,8 @@ public sealed class PointCloudView : Panel
         PointsVersion++;
         ClearLive();
         _nrm = normals is not null && normals.Length == xyz.Length ? normals : [];
+        _size = [];
+        SizesVersion++;
         if (_sel.Length != xyz.Length / 3)
         {
             _sel = new bool[xyz.Length / 3];
