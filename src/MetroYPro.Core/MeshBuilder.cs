@@ -125,15 +125,54 @@ public static class MeshBuilder
         return res;
     }
 
+    /// <summary>
+    /// Reach of a point into the distance field, in spacings of the cloud around it (Build with radius 0). Env
+    /// METRO_MESH_REACH. On the Dark POP 4 scan of 2026-12-15 at 0.25 mm (1.83 M points), cloud points with no mesh
+    /// within 0.75 mm / mesh area more than 1 mm from any point: fixed 0.625 mm 5.6% / 0%, 1.5 spacings 4.2% / 0.04%,
+    /// 2 spacings 2.6% / 0.46%, 2.5 spacings 2.3% / 1.1%, 5 spacings 2.0% / 4.5%. Past 2 it mostly invents surface.
+    /// </summary>
+    public static double ReachFactor { get; set; } = double.TryParse(Environment.GetEnvironmentVariable("METRO_MESH_REACH"),
+        System.Globalization.CultureInfo.InvariantCulture, out double rf) ? rf : 2.0;
+
+    /// <summary>
+    /// Largest reach (mm) of a point into the distance field when it follows the spacing of the cloud (Build with
+    /// radius 0). Env METRO_MESH_MAXR.
+    /// </summary>
+    public static double MaxRadius { get; set; } = double.TryParse(Environment.GetEnvironmentVariable("METRO_MESH_MAXR"),
+        System.Globalization.CultureInfo.InvariantCulture, out double mr) ? mr : 2.0;
+
+    /// <summary>
+    /// radius: how far each point reaches into the distance field (mm). 0 = ReachFactor times the spacing of the cloud
+    /// around the point (CloudSpacing.Of; spacing: already computed for these points), never less than 2.5 cells nor
+    /// more than MaxRadius. A fixed 2.5 cells (0.625 mm at 0.25 mm) leaves gaps where the scanner saw fewer points than
+    /// the cell asks for, as on the steep sides of a joystick. smallParts: see SmallPartSize (-1 = SmallPartSize).
+    /// On a POP 4 Dark scan of 2026-12-15 at 0.25 mm, cloud points with no mesh within 0.75 mm: 5.6% before; 2.6%
+    /// with the reach of 2 spacings; 0.2% with the 8 mm pieces too.
+    /// </summary>
     public static TriMesh Build(float[] xyz, float[] normals, double cell = 0.5, double radius = 0,
-        int smoothing = 2, IProgress<string>? log = null)
+        int smoothing = 2, IProgress<string>? log = null, float[]? spacing = null, double smallParts = -1)
     {
-        if (radius <= 0)
-            radius = 2.5 * cell;
+        if (smallParts < 0)
+            smallParts = SmallPartSize;
         int n = xyz.Length / 3;
-        int reach = (int)Math.Ceiling(radius / cell);
-        double sigma2 = (radius * 0.6) * (radius * 0.6);
-        double r2 = radius * radius;
+        // reach of each point: grid steps, and in mm squared for the weight (sigma = 0.6 reach) and the cutoff
+        var pReach = new int[n];
+        var pSigma2 = new double[n];
+        var pR2 = new double[n];
+        if (radius > 0)
+            spacing = null;
+        else if (spacing is null || spacing.Length != n)
+            spacing = CloudSpacing.Of(xyz);
+        double minR = 2.5 * cell, maxR = Math.Max(minR, MaxRadius);
+        int reach = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double r = spacing is null ? radius : Math.Clamp(ReachFactor * spacing[i], minR, maxR);
+            pReach[i] = (int)Math.Ceiling(r / cell - 1e-9);
+            pSigma2[i] = (r * 0.6) * (r * 0.6);
+            pR2[i] = r * r;
+            reach = Math.Max(reach, pReach[i]);
+        }
         var opt = Par.Options;
 
         // 1. campo di distanza: somma pesata e peso per ogni vertice di griglia vicino a un punto
@@ -155,9 +194,10 @@ public static class MeshBuilder
             int lastId = -1;
             for (int i = 0; i < n; i++)
             {
-                for (long bx = (gx[i] - reach) >> BShift; bx <= (gx[i] + reach) >> BShift; bx++)
-                    for (long by = (gy[i] - reach) >> BShift; by <= (gy[i] + reach) >> BShift; by++)
-                        for (long bz = (gz[i] - reach) >> BShift; bz <= (gz[i] + reach) >> BShift; bz++)
+                int ri = pReach[i];
+                for (long bx = (gx[i] - ri) >> BShift; bx <= (gx[i] + ri) >> BShift; bx++)
+                    for (long by = (gy[i] - ri) >> BShift; by <= (gy[i] + ri) >> BShift; by++)
+                        for (long bz = (gz[i] - ri) >> BShift; bz <= (gz[i] + ri) >> BShift; bz++)
                         {
                             long key = Pack(bx, by, bz);
                             if (key == lastKey)
@@ -215,9 +255,11 @@ public static class MeshBuilder
                         for (int k = ob.First; k < ob.First + ob.Count; k++)
                         {
                             int i = order[k];
-                            long xa = Math.Max(gx[i] - reach, x0), xb = Math.Min(gx[i] + reach, x0 + BMask);
-                            long ya = Math.Max(gy[i] - reach, y0), yb = Math.Min(gy[i] + reach, y0 + BMask);
-                            long za = Math.Max(gz[i] - reach, z0), zb = Math.Min(gz[i] + reach, z0 + BMask);
+                            int ri = pReach[i];
+                            double sigma2 = pSigma2[i], r2 = pR2[i];
+                            long xa = Math.Max(gx[i] - ri, x0), xb = Math.Min(gx[i] + ri, x0 + BMask);
+                            long ya = Math.Max(gy[i] - ri, y0), yb = Math.Min(gy[i] + ri, y0 + BMask);
+                            long za = Math.Max(gz[i] - ri, z0), zb = Math.Min(gz[i] + ri, z0 + BMask);
                             if (xa > xb || ya > yb || za > zb)
                                 continue;
                             double px = xyz[3 * i], py = xyz[3 * i + 1], pz = xyz[3 * i + 2];
@@ -410,7 +452,7 @@ public static class MeshBuilder
         });
         log?.Report($"surface: {nVerts:N0} vertices, {tAll.Length / 3:N0} triangles");
 
-        var tArr = RemoveSmallParts(tAll, nVerts, 0.05, log);
+        var tArr = RemoveSmallParts(tAll, vArr, 0.05, smallParts, log);
         if (smoothing > 0)
         {
             var (adjStart, adj) = SmoothNeighbors(tArr, nVerts);
@@ -1646,9 +1688,22 @@ public static class MeshBuilder
         }
     }
 
-    /// <summary>Toglie i pezzi staccati con meno di minFraction dei triangoli del pezzo piu' grande (5%: via i resti dei marker).</summary>
-    static int[] RemoveSmallParts(int[] t, int nv, double minFraction, IProgress<string>? log)
+    /// <summary>
+    /// Default for Build's smallParts: a detached piece goes only if it is also smaller than this (mm, diagonal of
+    /// its box). Env METRO_MESH_SMALLPART. 5% of the largest piece alone took away whole surfaces in big scans: on a
+    /// POP 4 Dark scan of 2026-12-15 (19 M triangles) the cap of a joystick and pieces up to 64 mm, 5.6% of the cloud
+    /// without mesh. With 8 mm too, 0.2%: what still goes are specks around the scan.
+    /// </summary>
+    public static double SmallPartSize { get; set; } = double.TryParse(Environment.GetEnvironmentVariable("METRO_MESH_SMALLPART"),
+        System.Globalization.CultureInfo.InvariantCulture, out double sp) ? sp : 8.0;
+
+    /// <summary>
+    /// Toglie i pezzi staccati con meno di minFraction dei triangoli del pezzo piu' grande (5%: via i resti dei marker).
+    /// Only those smaller than maxSize mm too (diagonal of their box; 0 = keep every piece).
+    /// </summary>
+    static int[] RemoveSmallParts(int[] t, float[] v, double minFraction, double maxSize, IProgress<string>? log)
     {
+        int nv = v.Length / 3;
         var parent = new int[nv];
         for (int i = 0; i < nv; i++)
             parent[i] = i;
@@ -1675,16 +1730,44 @@ public static class MeshBuilder
         if (parts == 0)
             return t;
         int min = (int)(max * minFraction);
+        // box of each piece small by triangles: it goes only if it is also small in mm
+        var lo = new float[nv * 3];
+        var hi = new float[nv * 3];
+        Array.Fill(lo, float.MaxValue);
+        Array.Fill(hi, float.MinValue);
+        for (int i = 0; i < nv; i++)
+        {
+            int r = parent[i] == i ? i : Find(i);
+            if (size[r] == 0 || size[r] >= min)
+                continue;
+            for (int a = 0; a < 3; a++)
+            {
+                lo[3 * r + a] = Math.Min(lo[3 * r + a], v[3 * i + a]);
+                hi[3 * r + a] = Math.Max(hi[3 * r + a], v[3 * i + a]);
+            }
+        }
+        var drop = new bool[nv];
+        var hist = new int[8];
+        for (int i = 0; i < nv; i++)
+        {
+            if (size[i] == 0 || size[i] >= min)
+                continue;
+            double dx = hi[3 * i] - lo[3 * i], dy = hi[3 * i + 1] - lo[3 * i + 1], dz = hi[3 * i + 2] - lo[3 * i + 2];
+            double diag = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+            drop[i] = diag < maxSize;
+            hist[Math.Min(7, (int)Math.Log2(Math.Max(1, diag)))] += size[i];
+        }
+        log?.Report("small pieces' triangles by size (mm) <2 2-4 4-8 8-16 16-32 32-64 64-128 >128: " + string.Join(" ", hist));
         int keptTris = 0, keptParts = 0;
         for (int i = 0; i < nv; i++)
-            if (size[i] > 0 && size[i] >= min)
+            if (size[i] > 0 && !drop[i])
             {
                 keptParts++;
                 keptTris += size[i];
             }
         var keep = new int[3 * keptTris];
         for (int i = 0, o = 0; i < t.Length; i += 3)
-            if (size[Find(t[i])] >= min)
+            if (!drop[Find(t[i])])
             {
                 keep[o++] = t[i]; keep[o++] = t[i + 1]; keep[o++] = t[i + 2];
             }

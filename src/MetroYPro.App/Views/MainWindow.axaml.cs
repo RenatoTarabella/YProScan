@@ -60,6 +60,7 @@ public partial class MainWindow : Window
     float[]? _latestDepths;                             // profondita' dell'ultimo fotogramma, per la barra
     double _timeOffset;                                 // passate aggiunte: i tempi continuano dopo la precedente
     readonly DispatcherTimer _distanceTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    readonly DispatcherTimer _looseTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     int _shownVersion = -1;
 
     // nuvola da ritoccare (a scansione ferma): cancellazioni, pulizia, annulla
@@ -421,6 +422,20 @@ public partial class MainWindow : Window
         };
         SmoothBox.SelectionChanged += async (_, _) => await OnMeshOptionsChanged();
         HolesBox.SelectionChanged += async (_, _) => await OnMeshOptionsChanged();
+        LooseSlider.Value = Math.Clamp(_settings.MeshLoosePieces, LooseSlider.Minimum, LooseSlider.Maximum);
+        ShowLoose();
+        // the mesh is made again only once the slider stops (a big scan takes seconds)
+        _looseTimer.Tick += async (_, _) =>
+        {
+            _looseTimer.Stop();
+            await OnMeshOptionsChanged();
+        };
+        LooseSlider.ValueChanged += (_, _) =>
+        {
+            ShowLoose();
+            _looseTimer.Stop();
+            _looseTimer.Start();
+        };
         PlateBox.IsChecked = _settings.RemovePlate;
         ScanSession.RemovePlate = _settings.RemovePlate;
         PlateBox.IsCheckedChanged += async (_, _) =>
@@ -1421,6 +1436,9 @@ public partial class MainWindow : Window
     /// <summary>0 buchi aperti, 1 chiusi i piccoli (contorno fino a 30 mm), 2 tutti.</summary>
     int MeshHoles => Math.Clamp(HolesBox.SelectedIndex, 0, 2);
     int MeshSmooth => SmoothPasses[Math.Clamp(SmoothBox.SelectedIndex, 0, SmoothPasses.Length - 1)];
+    double MeshLoose => Math.Round(LooseSlider.Value);
+
+    void ShowLoose() => LooseText.Text = MeshLoose <= 0 ? "keep all" : $"remove < {MeshLoose:0} mm";
     bool ShowMesh => ViewModeBox.SelectedIndex == 1;
 
     async Task OnMeshOptionsChanged()
@@ -1431,6 +1449,7 @@ public partial class MainWindow : Window
             _settings.MeshCell = MeshCell;
         _settings.MeshHoles = MeshHoles;
         _settings.MeshSmooth = SmoothBox.SelectedIndex;
+        _settings.MeshLoosePieces = MeshLoose;
         _settings.ShowMesh = ShowMesh;
         _settings.Save();
         await UpdateMeshViewAsync();
@@ -1566,17 +1585,17 @@ public partial class MainWindow : Window
             return null;
         // la nuvola modificabile appena creata (versione 0) e' la stessa della sessione: stessa chiave, altrimenti la mesh
         // fatta a fine scansione veniva rifatta uguale alla prima esportazione (e i buchi chiusi a mano si perdevano)
-        var key = (s?.Version ?? -2, edit?.Version ?? 0, MeshCell, MeshHoles * 100 + MeshSmooth);
+        var key = (s?.Version ?? -2, edit?.Version ?? 0, MeshCell, MeshHoles * 100 + MeshSmooth + 1000 * (int)MeshLoose);
         if (_mesh is not null && _meshKey == key)
             return _mesh;
         Status("Building the mesh…");
         var sw = Stopwatch.StartNew();
         var log = new Progress<string>(Log);
-        var (cell, holes, smooth) = (MeshCell, MeshHoles, MeshSmooth);
+        var (cell, holes, smooth, loose) = (MeshCell, MeshHoles, MeshSmooth, MeshLoose);
         var mesh = await Task.Run(() =>
         {
             var (xyz, nrm) = edit is not null ? (edit.Xyz, edit.Normals) : s!.GetCloud();
-            var m = MeshBuilder.Build(xyz, nrm, cell, smoothing: smooth, log: log);
+            var m = MeshBuilder.Build(xyz, nrm, cell, smoothing: smooth, log: log, smallParts: loose);
             return holes switch
             {
                 1 => MeshBuilder.FillHoles(m, log, maxPerimeter: 30),
