@@ -1730,44 +1730,52 @@ public static class MeshBuilder
         if (parts == 0)
             return t;
         int min = (int)(max * minFraction);
-        // box of each piece small by triangles: it goes only if it is also small in mm
-        var lo = new float[nv * 3];
-        var hi = new float[nv * 3];
-        Array.Fill(lo, float.MaxValue);
-        Array.Fill(hi, float.MinValue);
+        // box of each piece small by triangles: it goes only if it is also small in mm. One slot per small piece, not
+        // a box per vertex: two float[3 nv] were about 230 MB at peak on a 19 M triangle mesh
+        var slot = new int[nv];
+        int nSmall = 0;
+        for (int i = 0; i < nv; i++)
+            slot[i] = size[i] > 0 && size[i] < min ? nSmall++ : -1;
+        var box = new float[nSmall * 6];                // min x y z, max x y z
+        for (int s = 0; s < nSmall; s++)
+        {
+            box[6 * s] = box[6 * s + 1] = box[6 * s + 2] = float.MaxValue;
+            box[6 * s + 3] = box[6 * s + 4] = box[6 * s + 5] = float.MinValue;
+        }
         for (int i = 0; i < nv; i++)
         {
-            int r = parent[i] == i ? i : Find(i);
-            if (size[r] == 0 || size[r] >= min)
+            int s = slot[Find(i)];
+            if (s < 0)
                 continue;
             for (int a = 0; a < 3; a++)
             {
-                lo[3 * r + a] = Math.Min(lo[3 * r + a], v[3 * i + a]);
-                hi[3 * r + a] = Math.Max(hi[3 * r + a], v[3 * i + a]);
+                box[6 * s + a] = Math.Min(box[6 * s + a], v[3 * i + a]);
+                box[6 * s + 3 + a] = Math.Max(box[6 * s + 3 + a], v[3 * i + a]);
             }
         }
-        var drop = new bool[nv];
+        var drop = new bool[nSmall];
         var hist = new int[8];
         for (int i = 0; i < nv; i++)
         {
-            if (size[i] == 0 || size[i] >= min)
+            int s = slot[i];
+            if (s < 0)
                 continue;
-            double dx = hi[3 * i] - lo[3 * i], dy = hi[3 * i + 1] - lo[3 * i + 1], dz = hi[3 * i + 2] - lo[3 * i + 2];
+            double dx = box[6 * s + 3] - box[6 * s], dy = box[6 * s + 4] - box[6 * s + 1], dz = box[6 * s + 5] - box[6 * s + 2];
             double diag = Math.Sqrt(dx * dx + dy * dy + dz * dz);
-            drop[i] = diag < maxSize;
+            drop[s] = diag < maxSize;
             hist[Math.Min(7, (int)Math.Log2(Math.Max(1, diag)))] += size[i];
         }
         log?.Report("small pieces' triangles by size (mm) <2 2-4 4-8 8-16 16-32 32-64 64-128 >128: " + string.Join(" ", hist));
         int keptTris = 0, keptParts = 0;
         for (int i = 0; i < nv; i++)
-            if (size[i] > 0 && !drop[i])
+            if (size[i] > 0 && !(slot[i] >= 0 && drop[slot[i]]))
             {
                 keptParts++;
                 keptTris += size[i];
             }
         var keep = new int[3 * keptTris];
         for (int i = 0, o = 0; i < t.Length; i += 3)
-            if (!drop[Find(t[i])])
+            if (slot[Find(t[i])] is int s && (s < 0 || !drop[s]))
             {
                 keep[o++] = t[i]; keep[o++] = t[i + 1]; keep[o++] = t[i + 2];
             }
