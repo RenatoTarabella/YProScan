@@ -16,7 +16,7 @@ result into a point cloud or a mesh, without Windows or a virtual machine.
 
 [![Playback of the scan at real speed, and the final mesh](media/black-on-black.webp)](https://youtu.be/6C-ZV5DR_H0)
 
-Playback of a real scan, at real speed. [Watch the longer video on YouTube](https://youtu.be/6C-ZV5DR_H0) (1:17, part of it at real speed).
+Playback of a real scan, at real speed. [Watch the longer video on YouTube](https://youtu.be/6C-ZV5DR_H0) (3:10, at real speed).
 
 ![YProScan: a statuette scanned in Cross Lines mode, shown as a mesh](screenshot.png)
 
