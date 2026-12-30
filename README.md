@@ -10,6 +10,14 @@ result into a point cloud or a mesh, without Windows or a virtual machine.
 > CachyOS have not been tried yet: **feedback is very welcome**.
 > We are looking for **beta testers** with a MetroY Pro and a Linux PC: see [Become a beta tester](#become-a-beta-tester).
 
+**A black glossy handle on a black background**, scanned in Cross Lines mode with the *Dark glossy / flat faces* option:
+
+![The black plastic handle on a black plate with markers](media/black-handle.jpg)
+
+[![Playback of the scan, sped up, and the final mesh](media/black-on-black.gif)](https://github.com/RenatoTarabella/YProScan/releases/download/v0.4.0-alpha/yproscan-0.4.0-black-on-black.mp4)
+
+Sped up here: [watch the video](https://github.com/RenatoTarabella/YProScan/releases/download/v0.4.0-alpha/yproscan-0.4.0-black-on-black.mp4) (1:17, part of it at real speed).
+
 ![YProScan: a statuette scanned in Cross Lines mode, shown as a mesh](screenshot.png)
 
 ## Why
