@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.1-alpha (2026-12-30)
+
+### Fixed
+
+- **False layers in Cross Lines scans.** The default laser calibration was wrong for the outer laser lines near the top
+  of the image: points there could be off by several millimetres, and a smooth surface came out with false layers above
+  and below it. The depth correction has been measured again up to the edges of the image for 34 of the 43 lines; the
+  other 9 did not have enough data and are unchanged. On a test scan not used for the calibration, the points of a
+  curved surface that were off by more than 0.5 mm went from 32% to 5%.
+
+### Good to know
+
+- This changes only the **default** Cross Lines calibration, measured on the developer's scanner. If you have already
+  used *Calibrate lasers...* in the app, your own calibration is used instead and this version does not change it.
+  Every scanner is different, so calibrating yours is still recommended.
+- If you saved the frames of a scan made with the default calibration, you do not have to scan again: use
+  *Play recording...* with this version.
+
 ## 0.4.0-alpha (2026-12-30)
 
 ### New
