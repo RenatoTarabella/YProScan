@@ -14,9 +14,9 @@ result into a point cloud or a mesh, without Windows or a virtual machine.
 
 ![The black plastic handle on a black plate with markers](media/black-handle.jpg)
 
-[![Playback of the scan at real speed, and the final mesh](media/black-on-black.webp)](https://github.com/RenatoTarabella/YProScan/releases/download/v0.4.0-alpha/yproscan-0.4.0-black-on-black.mp4)
+[![Playback of the scan at real speed, and the final mesh](media/black-on-black.webp)](https://youtu.be/6C-ZV5DR_H0)
 
-Playback of a real scan, at real speed. [Watch the longer video](https://github.com/RenatoTarabella/YProScan/releases/download/v0.4.0-alpha/yproscan-0.4.0-black-on-black.mp4) (1:17, part of it at real speed).
+Playback of a real scan, at real speed. [Watch the longer video on YouTube](https://youtu.be/6C-ZV5DR_H0) (1:17, part of it at real speed).
 
 ![YProScan: a statuette scanned in Cross Lines mode, shown as a mesh](screenshot.png)
 
