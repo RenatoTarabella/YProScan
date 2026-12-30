@@ -64,15 +64,26 @@ public sealed class AppSettings
     public int MeshHoles { get; set; }
     /// <summary>Levigatura della mesh: 0 nessuna, 1 leggera, 2 media, 3 forte.</summary>
     public int MeshSmooth { get; set; } = 1;
+    /// <summary>Loose pieces of the mesh smaller than this (mm) are taken away; 0 = keep them all.</summary>
+    public double MeshLoosePieces { get; set; } = MetroYPro.Core.MeshBuilder.SmallPartSize;
     /// <summary>Togli la piastra dei marker dalla nuvola e dalla mesh.</summary>
     public bool RemovePlate { get; set; } = true;
     public bool ShowMesh { get; set; }
     /// <summary>Piatto dei marker orizzontale nella vista e nei file esportati.</summary>
     public bool LevelOnPlate { get; set; } = true;
+    /// <summary>Select noise: how much counts as noise, 1 (only what clearly sticks out) to 10.</summary>
+    public int NoiseLevel { get; set; } = 5;
+    /// <summary>A scansione in corso i punti si colorano per copertura (scuro = visti poco, chiaro = visti abbastanza).</summary>
+    public bool CoverageColors { get; set; } = true;
     /// <summary>Durante la scansione la vista segue lo scanner: 0 no, 1 attorno al modello, 2 dalla camera dello scanner.</summary>
     public int FollowMode { get; set; } = 2;
     /// <summary>Tipo di oggetto: 0 normale, 1 scuro, 2 lucido.</summary>
     public int ObjectType { get; set; }
+    /// <summary>
+    /// "Dark glossy / flat faces" (solo con oggetto scuro, linee incrociate o parallele): linee molto piu' deboli
+    /// accettate e un punto vale dopo 5 momenti invece di 3. Spento di serie.
+    /// </summary>
+    public bool GlossyDark { get; set; }
     /// <summary>Aggancio: 0 marker, 1 forma (ICP sulla nuvola in Full Field, sulle linee incrociate in Cross).</summary>
     public int Tracking { get; set; }
     /// <summary>Registrare tutti i fotogrammi della scansione (per rigiocarla): spento di serie, occupa 300-550 MB al minuto.</summary>

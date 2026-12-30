@@ -428,6 +428,14 @@ public sealed class MarkerRegistration
     /// <summary>Matrice d'informazione (inversa della covarianza) del marker c, ruotata nel mondo: R W R^T.</summary>
     static double[] WorldInfo(Pose p, V3 c)
     {
+        var w = new double[9];
+        WorldInfo(p, c, w);
+        return w;
+    }
+
+    /// <summary>Come sopra, scritta in <paramref name="w"/> (9 numeri) senza creare vettori: nel giro stretto della rifinitura.</summary>
+    static void WorldInfo(Pose p, V3 c, Span<double> w)
+    {
         double z = Math.Max(c.Z, 50);
         double sxy = z / F * SigmaPx, sz = z * z / (F * B) * SigmaDisp;
         // asse di vista del marker (dalla camera al marker) in camera: profondita' lungo il raggio
@@ -437,12 +445,10 @@ public sealed class MarkerRegistration
         var r = p.R;
         var wray = new V3(r[0] * ray.X + r[1] * ray.Y + r[2] * ray.Z, r[3] * ray.X + r[4] * ray.Y + r[5] * ray.Z,
             r[6] * ray.X + r[7] * ray.Y + r[8] * ray.Z);
-        double[] v = [wray.X, wray.Y, wray.Z];
-        var w = new double[9];
+        Span<double> v = [wray.X, wray.Y, wray.Z];
         for (int i = 0; i < 3; i++)
             for (int j = 0; j < 3; j++)
                 w[3 * i + j] = (i == j ? wl : 0) + (wr - wl) * v[i] * v[j];
-        return w;
     }
 
     /// <summary>Media pesata delle viste di un marker: (sum W)^-1 sum W x.</summary>
@@ -468,36 +474,40 @@ public sealed class MarkerRegistration
     static Pose WeightedFit(V3[] cam, List<V3> map, List<(int I, int J)> m, Pose start)
     {
         var pose = start;
+        // tutti i vettori di lavoro sulla pila (prima una decina di vettori nuovi per marker, per giro, per fotogramma:
+        // centinaia di milioni a ogni fine scansione, da tutti i thread insieme); i conti sono gli stessi
+        Span<double> h = stackalloc double[36];
+        Span<double> g = stackalloc double[6];
+        Span<double> w = stackalloc double[9];
+        Span<double> jm = stackalloc double[18];
+        Span<double> wj = stackalloc double[18];
+        Span<double> ev = stackalloc double[3];
         for (int it = 0; it < 3; it++)
         {
-            var h = new double[36];
-            var g = new double[6];
+            h.Clear();
+            g.Clear();
             foreach (var (i, j) in m)
             {
                 var q = Rot(pose.R, cam[i]) + pose.T;              // R c + T (l'aggiornamento gira attorno all'origine)
                 var e = map[j] - q;                                // residuo nel mondo
-                var w = WorldInfo(pose, cam[i]);
-                // e(x) = e + [q]x * omega - delta  ->  J = [ [q]x , -I ]
-                double[,] jm =
-                {
-                    { 0, -q.Z, q.Y, -1, 0, 0 },
-                    { q.Z, 0, -q.X, 0, -1, 0 },
-                    { -q.Y, q.X, 0, 0, 0, -1 },
-                };
-                double[] ev = [e.X, e.Y, e.Z];
+                WorldInfo(pose, cam[i], w);
+                // e(x) = e + [q]x * omega - delta  ->  J = [ [q]x , -I ]  (3 righe da 6)
+                jm[0] = 0; jm[1] = -q.Z; jm[2] = q.Y; jm[3] = -1; jm[4] = 0; jm[5] = 0;
+                jm[6] = q.Z; jm[7] = 0; jm[8] = -q.X; jm[9] = 0; jm[10] = -1; jm[11] = 0;
+                jm[12] = -q.Y; jm[13] = q.X; jm[14] = 0; jm[15] = 0; jm[16] = 0; jm[17] = -1;
+                ev[0] = e.X; ev[1] = e.Y; ev[2] = e.Z;
                 // H += J^T W J, g += J^T W e
-                var wj = new double[3, 6];
                 for (int r = 0; r < 3; r++)
                     for (int c = 0; c < 6; c++)
-                        wj[r, c] = w[3 * r] * jm[0, c] + w[3 * r + 1] * jm[1, c] + w[3 * r + 2] * jm[2, c];
+                        wj[6 * r + c] = w[3 * r] * jm[c] + w[3 * r + 1] * jm[6 + c] + w[3 * r + 2] * jm[12 + c];
                 for (int a = 0; a < 6; a++)
                 {
                     for (int c = 0; c < 6; c++)
-                        h[6 * a + c] += jm[0, a] * wj[0, c] + jm[1, a] * wj[1, c] + jm[2, a] * wj[2, c];
+                        h[6 * a + c] += jm[a] * wj[c] + jm[6 + a] * wj[6 + c] + jm[12 + a] * wj[12 + c];
                     double we0 = w[0] * ev[0] + w[1] * ev[1] + w[2] * ev[2];
                     double we1 = w[3] * ev[0] + w[4] * ev[1] + w[5] * ev[2];
                     double we2 = w[6] * ev[0] + w[7] * ev[1] + w[8] * ev[2];
-                    g[a] += jm[0, a] * we0 + jm[1, a] * we1 + jm[2, a] * we2;
+                    g[a] += jm[a] * we0 + jm[6 + a] * we1 + jm[12 + a] * we2;
                 }
             }
             // sistema 6x6 risolto qui, senza OpenCV: le Mat temporanee (-gm) da molti thread insieme facevano saltare
@@ -545,7 +555,7 @@ public sealed class MarkerRegistration
     }
 
     /// <summary>Risolve a x = b (6x6, eliminazione di Gauss con pivot parziale); la soluzione resta in b. Falso se singolare.</summary>
-    static bool Solve6(double[] a, double[] b)
+    static bool Solve6(Span<double> a, Span<double> b)
     {
         const int N = 6;
         for (int c = 0; c < N; c++)
@@ -580,7 +590,10 @@ public sealed class MarkerRegistration
                 sum -= a[N * r + k] * b[k];
             b[r] = sum / a[N * r + r];
         }
-        return b.All(double.IsFinite);
+        foreach (double x in b)
+            if (!double.IsFinite(x))
+                return false;
+        return true;
     }
 
     static double[]? Solve3(double[] a, double[] b)

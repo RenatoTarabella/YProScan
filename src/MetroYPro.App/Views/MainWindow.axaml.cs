@@ -31,6 +31,21 @@ public partial class MainWindow : Window
     readonly DispatcherTimer _tempTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     readonly DispatcherTimer _cloudTimer = new() { Interval = TimeSpan.FromMilliseconds(800) };
     bool _cloudRefreshing;
+    // Vista a scansione in corso: cresce soltanto, con i punti dal vivo (ogni 50 ms). La nuvola intera non la sostituisce
+    // piu' ogni 0,8 s: i filtri ne toglievano dal 45 al 53% a ogni giro ("si forma, sparisce, si rigenera", 27/12/2026).
+    int _viewRebuilds;                  // nuvole per la vista in calcolo: intanto niente punti dal vivo (li contengono gia')
+    int _liveEpochShown;                // ScanSession.LiveEpoch dei punti in vista
+    bool _liveForce;                    // Remove plate cambiato a scansione in corso: la vista dal vivo si rifa'
+    bool _fullViewWanted;               // passata aggiunta a una scansione che c'e' gia': si parte dalla sua nuvola intera
+    bool _finishing;                    // fine scansione: la nuvola la mette FinishSessionAsync
+    long _plateCheckMs;                 // prossimo controllo del piatto (_cloudClock)
+    /// <summary>
+    /// Ogni quanto si controlla se il piatto si e' spostato (Remove plate): un giro sui cubetti col blocco preso
+    /// (10 ms con un milione di cubetti confermati). Il piatto si assesta nei primi secondi (212936: spostato a 6 e a
+    /// 18 s, poi fermo): si parte da 1,6 s e a ogni controllo senza novita' l'attesa raddoppia, fino a 6,4 s.
+    /// </summary>
+    const int PlateCheckMinMs = 1600, PlateCheckMaxMs = 6400;
+    int _plateCheckStep = PlateCheckMinMs;
     long _cloudNextMs;
     readonly Stopwatch _cloudClock = Stopwatch.StartNew();
 
@@ -60,6 +75,7 @@ public partial class MainWindow : Window
     float[]? _latestDepths;                             // profondita' dell'ultimo fotogramma, per la barra
     double _timeOffset;                                 // passate aggiunte: i tempi continuano dopo la precedente
     readonly DispatcherTimer _distanceTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    readonly DispatcherTimer _looseTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     int _shownVersion = -1;
 
     // nuvola da ritoccare (a scansione ferma): cancellazioni, pulizia, annulla
@@ -146,8 +162,36 @@ public partial class MainWindow : Window
     /// <summary>Modalita' della sessione attuale (dal vivo o dalla registrazione riprodotta).</summary>
     ScannerClient.ScanMode _sessionMode;
 
+    /// <summary>
+    /// "Dark glossy / flat faces" vale per questa modalita': casella spuntata, oggetto scuro, linee incrociate o
+    /// parallele (Single Line conferma con un momento solo e con le soglie basse terrebbe tutto il rumore).
+    /// </summary>
+    bool GlossyDarkFor(ScannerClient.ScanMode mode) =>
+        GlossyBox.IsChecked == true && CurrentObjectType == ScannerClient.ObjectType.Dark
+        && mode is ScannerClient.ScanMode.Cross or ScannerClient.ScanMode.Parallel;
+
+    /// <summary>La casella si puo' toccare solo dove ha effetto (resta com'era: torna attiva con Dark e le linee).</summary>
+    void ShowGlossyEnabled() =>
+        GlossyBox.IsEnabled = CurrentObjectType == ScannerClient.ObjectType.Dark
+            && CurrentMode is ScannerClient.ScanMode.Cross or ScannerClient.ScanMode.Parallel;
+
+    /// <summary>
+    /// Soglie delle linee per il giro che parte, lette dalla sessione che ricevera' i fotogrammi: le soglie basse solo
+    /// se la sessione conferma in 5 momenti (anche con "Add to current scan" o su un progetto riaperto), mai su una da 3.
+    /// </summary>
+    void ApplyLineThresholds(bool dark)
+    {
+        bool glossy = _session is { GlossyDark: true };
+        FrameProcessor.ForObject(dark || glossy, glossy);
+        if (glossy)
+            Log("Dark glossy / flat faces: faint laser lines accepted, points confirmed after 5 sightings.");
+        else if (GlossyDarkFor(_sessionMode))
+            Log("Dark glossy / flat faces is not used for this pass: the current scan was started without it.");
+    }
+
     /// <summary>Sessione nuova con il filtro adatto: Full Field = punto visto in almeno 2 fotogrammi.</summary>
-    ScanSession CreateSession(ScannerClient.ScanMode mode)
+    /// <param name="glossyDark">"Dark glossy / flat faces": null = dai controlli, altrimenti quello del progetto che si apre.</param>
+    ScanSession CreateSession(ScannerClient.ScanMode mode, bool? glossyDark = null)
     {
         _sessionMode = mode;
         // aggancio sulla forma: Full Field (nuvola densa) e Cross (le due famiglie di linee si incrociano da un
@@ -165,6 +209,7 @@ public partial class MainWindow : Window
         {
             ScannerClient.ScanMode.FullField => ScanSession.ForFullField(planes, CloudVoxel),
             ScannerClient.ScanMode.Single => new ScanSession(planes) { Voxel = CloudVoxel, MinWindows = 1 },
+            _ when glossyDark ?? GlossyDarkFor(mode) => ScanSession.ForGlossyDark(planes, CloudVoxel),
             _ => new ScanSession(planes) { Voxel = CloudVoxel },
         };
     }
@@ -274,8 +319,27 @@ public partial class MainWindow : Window
         };
         DeleteSelButton.Click += async (_, _) => await DeleteSelectedAsync();
         InvertSelButton.Click += (_, _) => Cloud.InvertSelection();
-        NoiseButton.Click += async (_, _) => await SelectByAsync("Remove noise", e => e.Isolated());
-        LargestButton.Click += async (_, _) => await SelectByAsync("Keep largest part", e => e.OutsideLargestPart());
+        NoiseButton.Click += async (_, _) => await SelectNoiseAsync();
+        NoiseSlider.Value = Math.Clamp(_settings.NoiseLevel, NoiseSlider.Minimum, NoiseSlider.Maximum);
+        ShowNoiseThreshold();
+        _noiseTimer.Tick += async (_, _) =>
+        {
+            _noiseTimer.Stop();
+            _settings.NoiseLevel = (int)Math.Round(NoiseSlider.Value);
+            _settings.Save();
+            // the noise shown follows the slider, as long as the cloud is the one it was picked on
+            // e la selezione e' ancora quella del rumore, non toccata a mano (o il rumore si sta ancora cercando)
+            if ((_noiseRunning > 0 && _noiseStartSelection == Cloud.SelectionVersion) || (_noiseFor is { } nf && ReferenceEquals(nf.Edit, _edit) && nf.Version == _edit?.Version
+                && nf.Selection == Cloud.SelectionVersion))
+                await SelectNoiseAsync(fromSlider: true);
+        };
+        NoiseSlider.ValueChanged += (_, _) =>
+        {
+            ShowNoiseThreshold();
+            _noiseTimer.Stop();
+            _noiseTimer.Start();
+        };
+        LargestButton.Click += async (_, _) => await SelectByAsync("Keep largest part", (e, _) => e.OutsideLargestPart());
         MergeButton.Click += async (_, _) => await MergeAsync();
         MergeUndoPickButton.Click += (_, _) => Cloud.UndoPairPick();
         MergeClearButton.Click += (_, _) => Cloud.ClearPairPicks();
@@ -354,6 +418,7 @@ public partial class MainWindow : Window
             _settings.Save();
             ShowExposure();
             ObjectBox.IsEnabled = !IsFullField;
+            ShowGlossyEnabled();
             if (_runTask is not null && _scanStreaming
                 && (IsFullField || _sessionMode == ScannerClient.ScanMode.FullField))
             {
@@ -379,11 +444,21 @@ public partial class MainWindow : Window
             _settings.ObjectType = ObjectBox.SelectedIndex;
             _settings.Save();
             ShowExposure();
+            ShowGlossyEnabled();
             if (_runTask is not null && _client is { } c && _scanStreaming && _sessionMode != ScannerClient.ScanMode.FullField)
                 await c.ApplyScanSettingsAsync(CurrentMode, CurrentObjectType, false, CurrentExposure, new Progress<string>(Log));
         };
         ShowExposure();
         ObjectBox.IsEnabled = !IsFullField;
+        GlossyBox.IsChecked = _settings.GlossyDark;
+        ShowGlossyEnabled();
+        GlossyBox.IsCheckedChanged += (_, _) =>
+        {
+            _settings.GlossyDark = GlossyBox.IsChecked == true;
+            _settings.Save();
+            if (_runTask is not null)
+                Log("Dark glossy / flat faces applies to the next scan.");
+        };
         ExposureSlider.ValueChanged += (_, _) =>
         {
             if (_showingExposure)
@@ -421,12 +496,27 @@ public partial class MainWindow : Window
         };
         SmoothBox.SelectionChanged += async (_, _) => await OnMeshOptionsChanged();
         HolesBox.SelectionChanged += async (_, _) => await OnMeshOptionsChanged();
+        LooseSlider.Value = Math.Clamp(_settings.MeshLoosePieces, LooseSlider.Minimum, LooseSlider.Maximum);
+        ShowLoose();
+        // the mesh is made again only once the slider stops (a big scan takes seconds)
+        _looseTimer.Tick += async (_, _) =>
+        {
+            _looseTimer.Stop();
+            await OnMeshOptionsChanged();
+        };
+        LooseSlider.ValueChanged += (_, _) =>
+        {
+            ShowLoose();
+            _looseTimer.Stop();
+            _looseTimer.Start();
+        };
         PlateBox.IsChecked = _settings.RemovePlate;
         ScanSession.RemovePlate = _settings.RemovePlate;
         PlateBox.IsCheckedChanged += async (_, _) =>
         {
             ScanSession.RemovePlate = _settings.RemovePlate = PlateBox.IsChecked == true;
             _session?.Touch();
+            _liveForce = _runTask is not null;
             await OnMeshOptionsChanged();
         };
         LevelBox.IsChecked = _settings.LevelOnPlate;
@@ -435,6 +525,12 @@ public partial class MainWindow : Window
             _settings.LevelOnPlate = LevelBox.IsChecked == true;
             _settings.Save();
             Cloud.SetGround(_settings.LevelOnPlate ? _ground : null);
+        };
+        CoverageBox.IsChecked = Cloud.CoverageColors = _settings.CoverageColors;
+        CoverageBox.IsCheckedChanged += (_, _) =>
+        {
+            Cloud.CoverageColors = _settings.CoverageColors = CoverageBox.IsChecked == true;
+            _settings.Save();
         };
         FollowBox.SelectedIndex = Math.Clamp(_settings.FollowMode, 0, 2);
         FollowBox.SelectionChanged += (_, _) =>
@@ -454,7 +550,7 @@ public partial class MainWindow : Window
         // della nuvola dura mezzo secondo, e rifarla ogni 0,8 s toglieva tempo all'aggancio
         _cloudTimer.Tick += async (_, _) =>
         {
-            if (_cloudRefreshing || _cloudClock.ElapsedMilliseconds < _cloudNextMs)
+            if (_cloudRefreshing || _finishing || _cloudClock.ElapsedMilliseconds < _cloudNextMs)
                 return;
             _cloudRefreshing = true;
             var sw = Stopwatch.StartNew();
@@ -475,11 +571,13 @@ public partial class MainWindow : Window
         _cloudTimer.Start();
         _distanceTimer.Tick += (_, _) =>
         {
-            // punti nuovi subito nella vista; la nuvola intera si rifa' solo ogni tanto (sopra) e li assorbe
-            if (_runTask is not null && !_cloudRefreshing && _merge is null && _session is { } ls)
+            // punti nuovi subito nella vista: a scansione in corso sono loro la vista (la nuvola intera arriva in pausa
+            // e alla fine). TakeLive non aspetta il blocco della sessione
+            if (_runTask is not null && _viewRebuilds == 0 && !_finishing && _merge is null && Cloud.GlReady && _session is { } ls)
             {
-                var (lx, ln) = ls.TakeLive();
-                Cloud.AppendPoints(lx, ln);
+                var lc = ls.TakeLive();
+                Cloud.AppendPoints(lc.Xyz, lc.Normals, lc.Ids);
+                Cloud.UpdateCoverage(lc.ChangedIds, lc.ChangedLevels);
             }
             if (Interlocked.Exchange(ref _latestDepths, null) is { } z && _runTask is not null)
                 Distance.Push(z);
@@ -597,6 +695,13 @@ public partial class MainWindow : Window
                 var planes = new LaserPlanes(PlanesFile(ScannerClient.ScanMode.Cross));
                 _proc = new FrameProcessor(_cal, planes);
                 _procMode = ScannerClient.ScanMode.Cross;
+                // riscaldamento in disparte: il primo fotogramma vero non paga la compilazione (vedi FrameProcessor.WarmUp)
+                var warm = _proc;
+                _ = Task.Run(() =>
+                {
+                    try { warm.WarmUp(); }
+                    catch (Exception) { /* solo riscaldamento: se non riesce non cambia niente */ }
+                });
                 _ffProc = new FullFieldProcessor(_cal);
                 _session = CreateSession(CurrentMode);
                 Log($"Reconstruction ready: {planes.Count} laser planes, calibration {yaml}");
@@ -628,6 +733,7 @@ public partial class MainWindow : Window
         _mesh = null;
         DropFills(false);
         Cloud.SetPoints([]);
+        _shownSizes = null;
         _ground = null;
         Cloud.SetGround(null);
         Cloud.ResetView();
@@ -736,7 +842,7 @@ public partial class MainWindow : Window
             await Task.Delay(50);
     }
 
-    async Task RefreshCloudAsync()
+    async Task RefreshCloudAsync(bool full = false)
     {
         if (_session is not { } s || _merge is not null)        // durante l'unione la vista mostra le due scansioni
             return;
@@ -757,21 +863,142 @@ public partial class MainWindow : Window
             }
             return;
         }
-        if (s.Version == _shownVersion)
-            return;
-        _shownVersion = s.Version;
-        var (pts, nrm) = await Task.Run(s.GetCloudForView);
-        Cloud.SetPoints(pts, nrm);
+        // Scansione in corso. La nuvola intera (con i filtri: pezzi staccati, cubetti isolati, gradini) solo in pausa,
+        // alla fine (full), all'inizio di una passata aggiunta e col disegno software, che non ha i punti dal vivo.
+        // Altrimenti la vista cresce da sola e qui si controlla soltanto se va rifatta: cubetti gia' mostrati che non
+        // valgono piu' (ripartenza, Undo last 5 s), Remove plate cambiato, piatto spostato. Si rifa' senza filtri
+        // (RefreshLive): sparisce solo quello che deve sparire.
+        bool live = !full && !_fullViewWanted && !_paused && Cloud.GlReady && (_scanRun || _replayRun);
+        if (!live)
+        {
+            if (s.Version == _shownVersion && !_fullViewWanted)
+                return;
+            _fullViewWanted = false;
+            _shownVersion = s.Version;
+            int epoch = s.LiveEpoch;
+            _viewRebuilds++;
+            try
+            {
+                var (pts, nrm) = await Task.Run(s.GetCloudForView);
+                Cloud.SetPoints(pts, nrm);
+                _liveEpochShown = epoch;
+            }
+            finally
+            {
+                _viewRebuilds--;
+            }
+        }
+        else
+        {
+            int epoch = s.LiveEpoch;
+            bool force = _liveForce || epoch != _liveEpochShown;
+            if (force || (ScanSession.RemovePlate && _cloudClock.ElapsedMilliseconds >= _plateCheckMs))
+            {
+                _liveForce = false;
+                long t0 = _cloudClock.ElapsedMilliseconds;
+                _viewRebuilds++;
+                try
+                {
+                    if (await Task.Run(() => s.RefreshLive(force)) is { } c)
+                    {
+                        Cloud.SetLivePoints(c);
+                        _liveEpochShown = epoch;
+                        _plateCheckStep = PlateCheckMinMs;
+                    }
+                    else
+                        _plateCheckStep = Math.Min(2 * _plateCheckStep, PlateCheckMaxMs);
+                }
+                finally
+                {
+                    _viewRebuilds--;
+                }
+                // finche' il piano sui punti della base non c'e' si guarda a ogni giro (all'inizio i cubetti sono pochi);
+                // in ogni caso mai piu' fitto di 20 volte il tempo che ci mette
+                long now = _cloudClock.ElapsedMilliseconds;
+                _plateCheckMs = now + Math.Max(s.LivePlateKnown ? _plateCheckStep : 0, 20 * (now - t0));
+            }
+        }
         SetGround(await Task.Run(s.Ground));
         // segui lo scanner; se hai toccato la vista aspetta 3 secondi, poi torna a inquadrare da solo
         if (FollowBox.SelectedIndex == 1 && _runTask is not null && s.LastPose is { } pose
             && DateTime.Now - Cloud.LastUserInput > TimeSpan.FromSeconds(3))
             Cloud.Follow(pose.T);
-        ScanStats.Text = $"processed {s.Frames}  tracked {s.Posed}  markers {s.MarkerCount}  points {pts.Length / 3:N0}";
+        ScanStats.Text = $"processed {s.Frames}  tracked {s.Posed}  markers {s.MarkerCount}  points {Cloud.ShownPoints:N0}";
     }
 
     readonly DispatcherTimer _followTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
-    V3? _followedAt;
+    // Vista dallo scanner ammorbidita: la posa mostrata insegue quella dell'aggancio (prima ci saltava sopra 10 volte
+    // al secondo, e la vista andava a scatti). Quaternione (w, x, y, z) e posizione della camera mostrata.
+    double[]? _followQ;
+    V3 _followT;
+    double[] _followGoalQ = [1, 0, 0, 0];
+    V3 _followGoalT;
+    bool _followHeld;                   // seguito sospeso (vista toccata, aggancio perso): alla ripresa niente inseguimento
+    long _followTicks;
+    /// <summary>Costante di tempo dell'inseguimento (s): a 0,2 la vista arriva al 95% in 0,6 s.</summary>
+    const double FollowTau = 0.2;
+    static readonly TimeSpan FollowFast = TimeSpan.FromMilliseconds(16), FollowIdle = TimeSpan.FromMilliseconds(100);
+
+    static double[] QuatOf(double[] r)
+    {
+        double tr = r[0] + r[4] + r[8], w, x, y, z;
+        if (tr > 0)
+        {
+            double k = 2 * Math.Sqrt(tr + 1);
+            (w, x, y, z) = (k / 4, (r[7] - r[5]) / k, (r[2] - r[6]) / k, (r[3] - r[1]) / k);
+        }
+        else if (r[0] > r[4] && r[0] > r[8])
+        {
+            double k = 2 * Math.Sqrt(1 + r[0] - r[4] - r[8]);
+            (w, x, y, z) = ((r[7] - r[5]) / k, k / 4, (r[1] + r[3]) / k, (r[2] + r[6]) / k);
+        }
+        else if (r[4] > r[8])
+        {
+            double k = 2 * Math.Sqrt(1 + r[4] - r[0] - r[8]);
+            (w, x, y, z) = ((r[2] - r[6]) / k, (r[1] + r[3]) / k, k / 4, (r[5] + r[7]) / k);
+        }
+        else
+        {
+            double k = 2 * Math.Sqrt(1 + r[8] - r[0] - r[4]);
+            (w, x, y, z) = ((r[3] - r[1]) / k, (r[2] + r[6]) / k, (r[5] + r[7]) / k, k / 4);
+        }
+        double l = Math.Sqrt(w * w + x * x + y * y + z * z);
+        return [w / l, x / l, y / l, z / l];
+    }
+
+    static double[] RotOf(double[] q)
+    {
+        double w = q[0], x = q[1], y = q[2], z = q[3];
+        return
+        [
+            1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+            2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+            2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y),
+        ];
+    }
+
+    /// <summary>Da a verso b di una frazione t, lungo l'arco piu' corto (slerp).</summary>
+    static double[] Slerp(double[] a, double[] b, double t)
+    {
+        double dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3], sign = dot < 0 ? -1 : 1;
+        dot = Math.Min(1, Math.Abs(dot));
+        double th = Math.Acos(dot), ka = 1 - t, kb = t;
+        if (th > 1e-6)
+        {
+            double sn = Math.Sin(th);
+            ka = Math.Sin((1 - t) * th) / sn;
+            kb = Math.Sin(t * th) / sn;
+        }
+        kb *= sign;
+        double[] q = [ka * a[0] + kb * b[0], ka * a[1] + kb * b[1], ka * a[2] + kb * b[2], ka * a[3] + kb * b[3]];
+        double l = Math.Sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+        return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+    }
+
+    /// <summary>Angolo (rad) tra due rotazioni.</summary>
+    static double QuatAngle(double[] a, double[] b) =>
+        2 * Math.Acos(Math.Min(1, Math.Abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3])));
+
 
     /// <summary>"Scanner view": la vista dalla camera, all'ultima posa agganciata; a scansione finita torna la vista intera.</summary>
     static PointCloudView.CameraModel CameraOf(StereoCalibration c)
@@ -784,24 +1011,53 @@ public partial class MainWindow : Window
             c.K1.At<double>(1, 2), c.ImageSize.Width, c.ImageSize.Height);
     }
 
+    /// <summary>
+    /// A ogni giro del timer (16 ms mentre si segue) la posa mostrata si avvicina a quella dell'aggancio di
+    /// 1 - exp(-dt / FollowTau): lo stesso movimento qualunque sia il ritmo dei giri. Ci salta sopra subito quando si
+    /// comincia a seguire, quando si riprende (vista toccata, aggancio tornato) e quando la posa fa un salto che una
+    /// mano non fa (riaggancio altrove): oltre 30 mm + 600 mm/s, o 10 gradi + 180 gradi/s, da un giro all'altro.
+    /// </summary>
     void FollowScannerView()
     {
         bool on = FollowBox.SelectedIndex == 2 && _runTask is not null && _session is not null;
+        if (_followTimer.Interval != (on ? FollowFast : FollowIdle))
+            _followTimer.Interval = on ? FollowFast : FollowIdle;
         if (!on)
         {
-            if (_followedAt is not null)
+            if (_followQ is not null)
             {
-                _followedAt = null;
+                _followQ = null;
                 Cloud.LeaveScannerView();
             }
             return;
         }
+        long ticks = Stopwatch.GetTimestamp();
+        double dt = Math.Clamp((ticks - _followTicks) / (double)Stopwatch.Frequency, 0, 1);
+        _followTicks = ticks;
         if (DateTime.Now - Cloud.LastUserInput < TimeSpan.FromSeconds(3) || _session!.LastPose is not { } pose)
+        {
+            _followHeld = true;
             return;
-        if (_followedAt is { } last && last.DistanceTo(pose.T) < 0.05)
+        }
+        var goalQ = QuatOf(pose.R);
+        bool jump = pose.T.DistanceTo(_followGoalT) > 30 + 600 * dt || QuatAngle(goalQ, _followGoalQ) > (10 + 180 * dt) * Math.PI / 180;
+        _followGoalQ = goalQ;
+        _followGoalT = pose.T;
+        if (_followQ is not { } q || _followHeld || jump)
+        {
+            _followHeld = false;
+            _followQ = goalQ;
+            _followT = pose.T;
+            Cloud.ScannerView(pose);
             return;
-        _followedAt = pose.T;
-        Cloud.ScannerView(pose);
+        }
+        // arrivata: niente da ridisegnare finche' lo scanner sta fermo
+        if (_followT.DistanceTo(pose.T) < 0.02 && QuatAngle(q, goalQ) < 1e-4)
+            return;
+        double k = 1 - Math.Exp(-dt / FollowTau);
+        _followT += (pose.T - _followT) * k;
+        _followQ = q = Slerp(q, goalQ, k);
+        Cloud.ScannerView(new Pose(RotOf(q), _followT));
     }
 
     /// <summary>Piatto dei marker dell'ultima scansione (null: non trovato).</summary>
@@ -827,11 +1083,116 @@ public partial class MainWindow : Window
         if (_edit is not { } e)
             return;
         Cloud.SetPoints(e.Xyz, e.Normals);
+        SizePoints(e.Xyz);
         var sz = e.OrientedSize();
         SizeText.Text = e.Count < 3 ? "Size: —" : $"Size: {sz[0]:0.0} × {sz[1]:0.0} × {sz[2]:0.0} mm";
         if (_session is { } s)
             ScanStats.Text = $"processed {s.Frames}  tracked {s.Posed}  markers {s.MarkerCount}  points {e.Count:N0}";
         UpdateEditUi();
+    }
+
+    /// <summary>
+    /// Spacing of the cloud around each point (CloudSpacing): point sizes, then noise. Per ogni nuvola gia' contata,
+    /// finche' i suoi punti esistono (Undo e Redo rimettono gli stessi vettori: niente da ricontare).
+    /// </summary>
+    readonly System.Runtime.CompilerServices.ConditionalWeakTable<float[], float[]> _spacings = new();
+    /// <summary>La nuvola a schermo con le grandezze dei suoi punti: dopo un ritocco passano a quella nuova.</summary>
+    (float[] Xyz, float[] Sizes)? _shownSizes;
+    readonly DispatcherTimer _noiseTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    /// <summary>
+    /// The cloud (and its version) the noise shown selected was picked on, e la versione della selezione subito
+    /// dopo: se e' cambiata la selezione non e' piu' quella del rumore (lazo, Invert, Esc) e il cursore non la tocca.
+    /// </summary>
+    (EditableCloud Edit, int Version, int Selection)? _noiseFor;
+    /// <summary>Ricerche del rumore in corso, e la versione della selezione quando e' partita l'ultima.</summary>
+    int _noiseRunning, _noiseStartSelection;
+    /// <summary>L'ultima selezione chiesta (SelectByAsync): di due in corso vale l'ultima, l'altra si ferma.</summary>
+    int _selectRun;
+    CancellationTokenSource? _selectCts;
+
+    /// <summary>The spacing around each point of xyz, if already counted for these very points.</summary>
+    float[]? SpacingOf(float[] xyz) => _spacings.TryGetValue(xyz, out var sp) ? sp : null;
+
+    void ShowNoiseThreshold() => NoiseText.Text = $"{NoiseSlider.Value:0} of 10";
+
+    /// <summary>
+    /// Select noise: the isolated points (fewer than 8 neighbours within 2 mm, as always) and the ones off the surface
+    /// around them by more than the threshold, in point spacings (EditableCloud.OffSurface; the slider gives the
+    /// threshold, EditableCloud.NoiseThreshold). fromSlider: il cursore si e' mosso con il rumore selezionato; una
+    /// selezione cambiata a mano nel frattempo resta com'e'.
+    /// </summary>
+    async Task SelectNoiseAsync(bool fromSlider = false)
+    {
+        if (_edit is not { } e)
+            return;
+        double threshold = EditableCloud.NoiseThreshold((int)Math.Round(NoiseSlider.Value));
+        var spacing = SpacingOf(e.Xyz);
+        _noiseRunning++;
+        _noiseStartSelection = Cloud.SelectionVersion;
+        try
+        {
+            if (await SelectByAsync("Select noise", (c, ct) =>
+            {
+                var iso = c.Isolated();
+                var off = c.OffSurface(spacing, threshold, ct: ct);
+                for (int i = 0; i < iso.Length; i++)
+                    iso[i] |= off[i];
+                return iso;
+            }, keepManual: fromSlider))
+                _noiseFor = (e, e.Version, Cloud.SelectionVersion);
+        }
+        finally
+        {
+            _noiseRunning--;
+        }
+    }
+
+    /// <summary>
+    /// After the scan, points drawn as big as the cloud's spacing around them (EditableCloud.PointSizes), per la
+    /// nuvola appena data a Cloud.SetPoints. Spaziatura gia' contata (Undo, Redo): subito. Altrimenti intanto le
+    /// grandezze della nuvola di prima per i punti rimasti (Delete), poi quelle ricontate: prima a ogni ritocco
+    /// tutti i punti tornavano a 1,25 mm per un attimo.
+    /// </summary>
+    void SizePoints(float[] xyz)
+    {
+        int version = Cloud.PointsVersion;
+        if (SpacingOf(xyz) is { } known)
+        {
+            var sizes = EditableCloud.PointSizes(known);
+            if (Cloud.SetPointSizes(sizes, version))
+                _shownSizes = (xyz, sizes);
+            return;
+        }
+        if (_shownSizes is { } old && !ReferenceEquals(old.Xyz, xyz)
+            && EditableCloud.CarrySizes(old.Xyz, old.Sizes, xyz, PointCloudView.DefaultPointSize) is { } carried
+            && Cloud.SetPointSizes(carried, version))
+            _shownSizes = (xyz, carried);
+        else
+            _shownSizes = null;
+        _ = SizePointsAsync(xyz, version);
+    }
+
+    /// <summary>
+    /// La spaziatura di xyz contata fuori dal filo della finestra, poi le grandezze dei punti; se intanto a schermo
+    /// c'e' un'altra nuvola (pointsVersion vecchia) le grandezze non si usano, la spaziatura resta per dopo.
+    /// </summary>
+    async Task SizePointsAsync(float[] xyz, int pointsVersion)
+    {
+        try
+        {
+            var (spacing, sizes) = await Task.Run(() =>
+            {
+                var sp = CloudSpacing.Of(xyz);
+                return (sp, EditableCloud.PointSizes(sp));
+            });
+            _spacings.AddOrUpdate(xyz, spacing);
+            if (Cloud.SetPointSizes(sizes, pointsVersion))
+                _shownSizes = (xyz, sizes);
+        }
+        catch (Exception ex)
+        {
+            Log("Point sizes: " + ex.Message);
+        }
     }
 
     void UpdateEditUi()
@@ -868,17 +1229,61 @@ public partial class MainWindow : Window
         await AfterEditAsync("Delete", removed);
     }
 
-    /// <summary>Pulizia: seleziona i punti da togliere (si vedono in rosso), poi Delete li toglie.</summary>
-    async Task SelectByAsync(string what, Func<EditableCloud, bool[]> pick)
+    /// <summary>
+    /// Pulizia: seleziona i punti da togliere (si vedono in rosso), poi Delete li toglie.
+    /// Selects the points pick finds, on a snapshot of the cloud as it is now (an edit replaces the arrays, it does not
+    /// change them). If the cloud changed meanwhile (a Delete while the noise slider was still working, 2026-12-15:
+    /// the indexes of the old cloud ran past the new one and the app closed) the selection is dropped. True = selected.
+    /// Di due selezioni in corso vale l'ultima chiesta: quella di prima si ferma (ct) e il suo risultato non si usa,
+    /// anche se finisce dopo. keepManual: se intanto la selezione e' stata cambiata a mano resta quella.
+    /// </summary>
+    async Task<bool> SelectByAsync(string what, Func<EditableCloud, CancellationToken, bool[]> pick, bool keepManual = false)
     {
         if (_edit is not { } e)
-            return;
+            return false;
+        int run = ++_selectRun;
+        _selectCts?.Cancel();
+        var cts = _selectCts = new CancellationTokenSource();
         SetViewToCloud();
         Status(what + "…");
-        var sel = await Task.Run(() => pick(e));
-        Cloud.Select(sel);
-        Log($"{what}: {sel.Count(b => b):N0} points selected. Press Delete to remove them.");
-        Status(_client is null ? "Not connected" : "Connected");
+        int version = e.Version, selection = Cloud.SelectionVersion;
+        var snapshot = new EditableCloud(e.Xyz, e.Normals);
+        try
+        {
+            var sel = await Task.Run(() => pick(snapshot, cts.Token));
+            if (run != _selectRun)
+                return false;
+            if (!ReferenceEquals(_edit, e) || e.Version != version)
+            {
+                Log($"{what}: the cloud changed meanwhile, nothing selected.");
+                return false;
+            }
+            if (keepManual && Cloud.SelectionVersion != selection)
+            {
+                Log($"{what}: the selection was changed meanwhile, left as it is.");
+                return false;
+            }
+            Cloud.Select(sel);
+            Log($"{what}: {sel.Count(b => b):N0} points selected. Press Delete to remove them.");
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Log($"{what}: {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            if (ReferenceEquals(_selectCts, cts))
+                _selectCts = null;
+            cts.Dispose();
+            if (run == _selectRun)
+                Status(_client is null ? "Not connected" : "Connected");
+        }
     }
 
     void SetViewToCloud()
@@ -1315,6 +1720,7 @@ public partial class MainWindow : Window
         try
         {
             await WaitProcessingIdleAsync();
+            _finishing = true;          // da qui la vista aspetta la nuvola finale (niente punti dal vivo, niente controlli)
             Status("Optimizing the scan…");
             var sw = Stopwatch.StartNew();
             await Task.Run(s.Finish);
@@ -1328,13 +1734,28 @@ public partial class MainWindow : Window
         }
         try
         {
-            await RefreshCloudAsync();
+            await RefreshCloudAsync(full: true);
             Cloud.ResetView();
         }
         catch (Exception ex)
         {
             Log("Cloud refresh failed: " + ex);
         }
+        finally
+        {
+            _finishing = false;
+        }
+    }
+
+    /// <summary>Inizio di una scansione o riproduzione: la vista dal vivo riparte (fromCloud: da una nuvola che c'e' gia').</summary>
+    void LiveViewStart(bool fromCloud)
+    {
+        _fullViewWanted = fromCloud;
+        _liveForce = false;
+        _finishing = false;
+        _liveEpochShown = _session?.LiveEpoch ?? 0;
+        _plateCheckMs = 0;
+        _plateCheckStep = PlateCheckMinMs;
     }
 
     async Task AfterRunAsync()
@@ -1421,6 +1842,9 @@ public partial class MainWindow : Window
     /// <summary>0 buchi aperti, 1 chiusi i piccoli (contorno fino a 30 mm), 2 tutti.</summary>
     int MeshHoles => Math.Clamp(HolesBox.SelectedIndex, 0, 2);
     int MeshSmooth => SmoothPasses[Math.Clamp(SmoothBox.SelectedIndex, 0, SmoothPasses.Length - 1)];
+    double MeshLoose => Math.Round(LooseSlider.Value);
+
+    void ShowLoose() => LooseText.Text = MeshLoose <= 0 ? "keep all" : $"remove < {MeshLoose:0} mm";
     bool ShowMesh => ViewModeBox.SelectedIndex == 1;
 
     async Task OnMeshOptionsChanged()
@@ -1431,6 +1855,7 @@ public partial class MainWindow : Window
             _settings.MeshCell = MeshCell;
         _settings.MeshHoles = MeshHoles;
         _settings.MeshSmooth = SmoothBox.SelectedIndex;
+        _settings.MeshLoosePieces = MeshLoose;
         _settings.ShowMesh = ShowMesh;
         _settings.Save();
         await UpdateMeshViewAsync();
@@ -1566,17 +1991,17 @@ public partial class MainWindow : Window
             return null;
         // la nuvola modificabile appena creata (versione 0) e' la stessa della sessione: stessa chiave, altrimenti la mesh
         // fatta a fine scansione veniva rifatta uguale alla prima esportazione (e i buchi chiusi a mano si perdevano)
-        var key = (s?.Version ?? -2, edit?.Version ?? 0, MeshCell, MeshHoles * 100 + MeshSmooth);
+        var key = (s?.Version ?? -2, edit?.Version ?? 0, MeshCell, MeshHoles * 100 + MeshSmooth + 1000 * (int)MeshLoose);
         if (_mesh is not null && _meshKey == key)
             return _mesh;
         Status("Building the mesh…");
         var sw = Stopwatch.StartNew();
         var log = new Progress<string>(Log);
-        var (cell, holes, smooth) = (MeshCell, MeshHoles, MeshSmooth);
+        var (cell, holes, smooth, loose) = (MeshCell, MeshHoles, MeshSmooth, MeshLoose);
         var mesh = await Task.Run(() =>
         {
             var (xyz, nrm) = edit is not null ? (edit.Xyz, edit.Normals) : s!.GetCloud();
-            var m = MeshBuilder.Build(xyz, nrm, cell, smoothing: smooth, log: log);
+            var m = MeshBuilder.Build(xyz, nrm, cell, smoothing: smooth, log: log, smallParts: loose);
             return holes switch
             {
                 1 => MeshBuilder.FillHoles(m, log, maxPerimeter: 30),
@@ -1684,11 +2109,13 @@ public partial class MainWindow : Window
             _timeOffset = cur.LastTime + 5;
             AddScanBox.IsChecked = false;
             Log($"Adding a pass to the current scan ({cur.Frames} frames so far).");
+            LiveViewStart(true);
         }
         else
         {
             _timeOffset = 0;
             NewSession();
+            LiveViewStart(false);
         }
 
         _runCts = new CancellationTokenSource();
@@ -1740,6 +2167,8 @@ public partial class MainWindow : Window
                 // i primi fotogrammi dopo la riaccensione sono ancora scuri
                 await Task.Delay(ff || !ScannerClient.OldPause ? 600 : 250);
                 _paused = false;
+                // in pausa c'era la nuvola intera coi suoi colori: alla ripresa la vista dal vivo, con la copertura
+                _liveForce = true;
                 PauseButton.Content = "⏸ (P)";
                 Status("Scanning");
                 Log(ScanSession.ShapeTracking
@@ -1816,11 +2245,12 @@ public partial class MainWindow : Window
             int mode = (int)_sessionMode;
             bool shape = _projectFromShape || (session is not null && !session.HasBase && ScanSession.ShapeTracking);
             Status("Saving the project…");
+            var sw = Stopwatch.StartNew();
             await Task.Run(() => ProjectFile.Save(path, session, mode, shape, edit?.Xyz, edit?.Normals));
             _dirty = false;
             _projectPath = path;
             _project = Path.GetFileNameWithoutExtension(path);
-            Log($"Project saved: {path} ({new FileInfo(path).Length / 1048576.0:0.0} MB)");
+            Log($"Project saved: {path} ({new FileInfo(path).Length / 1048576.0:0.0} MB in {sw.Elapsed.TotalSeconds:0.0} s)");
             return true;
         }
         catch (Exception ex)
@@ -1856,10 +2286,14 @@ public partial class MainWindow : Window
             ScanSession? session = null;
             ProjectFile.Content content = null!;
             // la sessione va creata qui (legge i controlli); il file si legge fuori dal thread dell'interfaccia
-            var made = new Dictionary<int, ScanSession?>();
+            // "Dark glossy / flat faces" e' quello del progetto, non la casella: i suoi cubetti valgono da 5 momenti
+            var made = new Dictionary<(int Mode, bool Glossy), ScanSession?>();
             foreach (int m in new[] { 0, 1, 2, 3 })
-                made[m] = _proc is null ? null : CreateSession((ScannerClient.ScanMode)m);
-            await Task.Run(() => content = ProjectFile.Load(path, m => made.GetValueOrDefault(Math.Clamp(m, 0, 3)), out session));
+                foreach (bool g in m <= 1 ? new[] { false, true } : [false])       // solo linee incrociate e parallele
+                    made[(m, g)] = _proc is null ? null : CreateSession((ScannerClient.ScanMode)m, g);
+            var sw = Stopwatch.StartNew();
+            await Task.Run(() => content = ProjectFile.Load(path, (m, g) => made.GetValueOrDefault((Math.Clamp(m, 0, 3), g && m is 0 or 1)), out session));
+            double readSeconds = sw.Elapsed.TotalSeconds;
             NewSession((ScannerClient.ScanMode)Math.Clamp(content.Mode, 0, 3));
             _session = session;
             _sessionMode = (ScannerClient.ScanMode)Math.Clamp(content.Mode, 0, 3);
@@ -1878,7 +2312,7 @@ public partial class MainWindow : Window
                 await RefreshCloudAsync();
             Cloud.ResetView();
             _dirty = false;
-            Log($"Project opened: {path}" + (content.Shape ? " (made with shape tracking: a new pass cannot be added to it)" : ""));
+            Log($"Project opened: {path} (read in {readSeconds:0.0} s)" + (content.Shape ? " (made with shape tracking: a new pass cannot be added to it)" : ""));
             await UpdateMeshViewAsync();
         }
         catch (Exception ex)
@@ -2119,7 +2553,7 @@ public partial class MainWindow : Window
             var objType = CurrentObjectType;
             int exposure = CurrentExposure;
             Markers.FindThreshold = Markers.ThresholdFor(objType == ScannerClient.ObjectType.Shiny);
-            LaserPeaks.ForObject(objType == ScannerClient.ObjectType.Dark);
+            ApplyLineThresholds(objType == ScannerClient.ObjectType.Dark);
             if (ff)
                 Status("Starting Full Field (the first frame takes 5-15 s)…");
             await using var stream = ff
@@ -2308,9 +2742,10 @@ public partial class MainWindow : Window
             TrackBox.SelectedIndex = 0;                 // Parallel e Single: solo marker, e il menu lo dice
         Log($"Recording: {ModeName(replayMode)}{(replayObj is { } o2 && replayMode != ScannerClient.ScanMode.FullField ? ", " + o2 : "")}, tracking {(shapeUsed ? "Shape" : "Markers")}");
         NewSession(replayMode);
+        LiveViewStart(false);
         _replayRun = true;
         Markers.FindThreshold = Markers.ThresholdFor(_project.Contains("_shiny"));
-        LaserPeaks.ForObject((replayObj ?? CurrentObjectType) == ScannerClient.ObjectType.Dark);
+        ApplyLineThresholds((replayObj ?? CurrentObjectType) == ScannerClient.ObjectType.Dark);
         if (!UsePlanesFor(replayMode))
             Log($"No laser plane calibration for {replayMode}: the 3D view stays empty.");
         _runCts = new CancellationTokenSource();

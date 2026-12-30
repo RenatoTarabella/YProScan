@@ -168,6 +168,8 @@
                     <ComboBoxItem Content="Dark" />
                     <ComboBoxItem Content="Shiny" />
                   </ComboBox>
+                  <CheckBox x:Name="GlossyBox" Content="Dark glossy / flat faces"
+                            ToolTip.Tip="For black glossy objects with flat faces (handles, cases), where the laser lines come back very faint and the faces stay empty. Much fainter lines are accepted, and a point is kept only after it has been seen 5 times instead of 3: the surface appears a little later, so move slowly and pass over each area a few more times. Works with object type Dark, in Cross Lines and Parallel Lines; applies from the next scan or playback. Leave it off for matte or curved objects." />
                   <TextBlock Classes="label" Text="Tracking" />
                   <ComboBox x:Name="TrackBox" SelectedIndex="0" ToolTip.Tip="Markers: reflective dots. Shape: each frame is fitted to the surface already scanned (no markers needed). Shape works in Full Field and Cross Lines; Parallel and Single Line always use markers">
                     <ComboBoxItem Content="Markers" />
@@ -221,9 +223,17 @@
                   <ComboBoxItem Content="Fill small (≤ 30 mm)" />
                   <ComboBoxItem Content="Fill all (watertight)" />
                 </ComboBox>
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="label" Text="Loose pieces" />
+                  <TextBlock Grid.Column="1" x:Name="LooseText" Classes="value" />
+                </Grid>
+                <Slider x:Name="LooseSlider" Minimum="0" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True"
+                        ToolTip.Tip="Pieces of the mesh not joined to the rest and smaller than this go away: specks of noise and the remains of the markers. Lower it if a small part of the object goes missing (the top of a joystick seen only from above); 0 keeps them all." />
                 <CheckBox x:Name="PlateBox" Content="Remove plate" />
                 <CheckBox x:Name="LevelBox" Content="Level on marker plate"
                           ToolTip.Tip="The marker plate becomes the ground: the model stands upright in the view and in the exported files (Z up, plate at Z = 0)." />
+                <CheckBox x:Name="CoverageBox" Content="Colour by coverage"
+                          ToolTip.Tip="While scanning or playing, each point is coloured by how many times it has been seen: dark = seen only a few times, bright = seen enough. Go over the dark areas until they turn bright. On pause and at the end the cloud goes back to its normal colours." />
                 <TextBlock Classes="label" Text="Follow the scanner" />
                 <ComboBox x:Name="FollowBox" SelectedIndex="2"
                           ToolTip.Tip="While scanning or playing. Orbit: the view frames the whole model and looks at it from the scanner's side. Scanner view: the view sees exactly what the camera sees. If you move the view by hand it waits, then follows again after 3 seconds.">
@@ -242,7 +252,13 @@
                   <Button x:Name="DeleteSelButton" Content="Delete" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Delete the selected points (Del)" />
                   <Button Grid.Column="2" x:Name="InvertSelButton" Content="Invert" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" ToolTip.Tip="Invert the selection" />
                 </Grid>
-                <Button x:Name="NoiseButton" Content="Remove noise" ToolTip.Tip="Select isolated points (fewer than 8 neighbours within 2 mm)" />
+                <Button x:Name="NoiseButton" Content="Select noise" ToolTip.Tip="Select stray points: the ones floating alone, and the ones sticking out of the surface around them. Press Delete to remove them." />
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Classes="label" Text="Noise selection" />
+                  <TextBlock Grid.Column="1" x:Name="NoiseText" Classes="value" />
+                </Grid>
+                <Slider x:Name="NoiseSlider" Minimum="1" Maximum="10" TickFrequency="1" IsSnapToTickEnabled="True"
+                        ToolTip.Tip="Left: only the points that clearly stick out. Right: also the ones just off the surface (more noise goes, but fine detail can too). With noise selected, moving it updates the selection; a selection you changed by hand is left alone." />
                 <Button x:Name="LargestButton" Content="Keep largest part" ToolTip.Tip="Select everything outside the largest connected part" />
                 <ToggleButton x:Name="FillHoleButton" Content="Fill hole (click)" IsEnabled="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                               ToolTip.Tip="With Show = Mesh: move the mouse near the border of a hole (it turns white, with its size) and click to fill it. Undo removes the last fill. The fills are exported with the mesh; they are lost when the mesh is rebuilt (resolution, smoothing, holes or cloud changed)." />

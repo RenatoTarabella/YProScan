@@ -34,8 +34,9 @@ every day, and I'm sharing it for free with anyone in the same situation.
 | Single Line | markers | for deep, narrow details |
 | Full Field | **no markers needed** (follows the shape and the texture of the object) or markers | quick, less detailed |
 
-- Object types: General, Dark and Shiny, with an exposure slider.
+- Object types: General, Dark and Shiny, with an exposure slider, and an option for **dark glossy objects with flat faces**.
 - Live 3D view while scanning, with a camera preview and a red border when tracking is lost.
+- Points coloured by coverage while you scan: dark areas need another pass, bright ones are done.
 - Pause and resume (key **P**), start and stop (key **S**).
 - Add a second pass to the same scan, or merge two scans of the same object automatically.
 
@@ -43,7 +44,7 @@ every day, and I'm sharing it for free with anyone in the same situation.
 
 - Point cloud or mesh view, resolution down to 0.25 mm.
 - Hole filling that follows the surrounding curvature, or a fully closed (watertight) mesh for 3D printing.
-- Remove the plate under the object, lasso selection, noise removal, keep the largest part, undo and redo.
+- Remove the plate under the object, lasso selection, noise selection with a slider, keep the largest part, undo and redo.
 - Size and point-to-point distance measurements.
 - Export: point cloud **PLY**, mesh **STL** and **OBJ**.
 - Save and reopen a scan as a small project file.
@@ -155,6 +156,8 @@ Turn the scanner off and on again. (We are still looking for the cause.)
 The log shows lines like `stream gap 1.5 s`. Your Wi-Fi adapter or NetworkManager is scanning for other networks
 during the scan. Close the network applet while scanning; for some Realtek adapters a driver option helps. Open an
 issue with your adapter model and we will try to help.
+
+What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
 ## Build from source
 

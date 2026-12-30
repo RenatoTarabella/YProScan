@@ -14,7 +14,7 @@ namespace MetroYPro.App.Views;
 sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
 {
     const int GL_COLOR_BUFFER_BIT = 0x4000, GL_DEPTH_BUFFER_BIT = 0x100, GL_DEPTH_TEST = 0x0B71, GL_LEQUAL = 0x0203;
-    const int GL_ARRAY_BUFFER = 0x8892, GL_ELEMENT_ARRAY_BUFFER = 0x8893, GL_STATIC_DRAW = 0x88E4;
+    const int GL_ARRAY_BUFFER = 0x8892, GL_ELEMENT_ARRAY_BUFFER = 0x8893, GL_STATIC_DRAW = 0x88E4, GL_DYNAMIC_DRAW = 0x88E8;
     const int GL_FLOAT = 0x1406, GL_UNSIGNED_BYTE = 0x1401, GL_UNSIGNED_INT = 0x1405, GL_POINTS = 0, GL_TRIANGLES = 4;
     const int GL_VERTEX_SHADER = 0x8B31, GL_FRAGMENT_SHADER = 0x8B30, GL_COMPILE_STATUS = 0x8B81, GL_LINK_STATUS = 0x8B82;
     const int GL_PROGRAM_POINT_SIZE = 0x8642, GL_CULL_FACE = 0x0B44, GL_SCISSOR_TEST = 0x0C11, GL_BLEND = 0x0BE2;
@@ -30,6 +30,7 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
     delegate* unmanaged<int, int*, void> _genBuffers, _deleteBuffers, _genVertexArrays, _deleteVertexArrays;
     delegate* unmanaged<int, int, void> _bindBuffer, _attachShader, _bindFramebuffer;
     delegate* unmanaged<int, nint, void*, int, void> _bufferData;
+    delegate* unmanaged<int, nint, nint, void*, void> _bufferSubData;
     delegate* unmanaged<int, int> _createShader;
     delegate* unmanaged<int> _createProgram;
     delegate* unmanaged<int, int, byte**, int*, void> _shaderSource;
@@ -51,10 +52,14 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
     int _pPos, _pNrm, _pSel, _mPos, _mNrm, _mIdx;
     int _pointCount, _meshIndexCount;
     int _lPos, _lNrm, _liveCount, _liveVer = -1;       // anteprima dal vivo (punti aggiunti dopo l'ultima nuvola)
+    int _liveCap, _liveSent, _liveResets = -1;         // punti: posto sulla scheda video, gia' mandati; ripartenze viste
     bool _pointHasN;
-    int _pointsVer = -1, _selVer = -1, _meshVer = -1;
+    int _pointsVer = -1, _selVer = -1, _meshVer = -1, _sizesVer = -1;
+    int _pSize;
+    int _lLev;                                          // livello di copertura dei punti dal vivo (un byte a punto)
+    bool _pointHasSize;
 
-    const int APos = 0, ANrm = 1, ASel = 2;
+    const int APos = 0, ANrm = 1, ASel = 2, ASize = 3, ACov = 4;
 
     public void Request() => RequestNextFrameRendering();
 
@@ -84,10 +89,10 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
             }
             if (_meshProg == 0)
                 throw new InvalidOperationException("shaders: " + err);
-            int* b = stackalloc int[8];
-            _genBuffers(8, b);
+            int* b = stackalloc int[10];
+            _genBuffers(10, b);
             (_pPos, _pNrm, _pSel, _mPos, _mNrm, _mIdx) = (b[0], b[1], b[2], b[3], b[4], b[5]);
-            (_lPos, _lNrm) = (b[6], b[7]);
+            (_lPos, _lNrm, _pSize, _lLev) = (b[6], b[7], b[8], b[9]);
             _ok = true;
             owner.GlReady = true;
             owner.ReportRenderer($"3D view: OpenGL {Str(GL_VERSION)} ({Str(GL_RENDERER)})");
@@ -98,15 +103,16 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
             owner.GlReady = false;
             owner.ReportRenderer("3D view: OpenGL not available, drawing in software (" + ex.Message + ")");
         }
-        _pointsVer = _selVer = _meshVer = _liveVer = -1;
+        _pointsVer = _selVer = _meshVer = _liveVer = _sizesVer = -1;
+        _liveCap = _liveSent = 0;
     }
 
     protected override void OnOpenGlDeinit(GlInterface gl)
     {
         if (!_ok)
             return;
-        int* b = stackalloc int[8] { _pPos, _pNrm, _pSel, _mPos, _mNrm, _mIdx, _lPos, _lNrm };
-        _deleteBuffers(8, b);
+        int* b = stackalloc int[10] { _pPos, _pNrm, _pSel, _mPos, _mNrm, _mIdx, _lPos, _lNrm, _pSize, _lLev };
+        _deleteBuffers(10, b);
         if (_vao != 0)
         {
             int vao = _vao;
@@ -186,6 +192,9 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
                 _enable(GL_PROGRAM_POINT_SIZE);
             _uniform1f(Uniform(prog, "uF"), (float)view.F);
             _uniform1f(Uniform(prog, "uHasN"), _pointHasN ? 1 : 0);
+            _uniform1f(Uniform(prog, "uCov"), 0);
+            _disableAttrib(ACov);
+            _attrib1f(ACov, 0);
             _uniform2f(Uniform(prog, "uDepth"), (float)(view.Dist - view.Radius), (float)(view.Dist + view.Radius));
             Bind(_pPos, APos, 3, GL_FLOAT, false);
             if (_pointHasN)
@@ -198,6 +207,13 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
             if (_pointCount > 0)
             {
                 Bind(_pSel, ASel, 1, GL_UNSIGNED_BYTE, true);
+                if (_pointHasSize)
+                    Bind(_pSize, ASize, 1, GL_FLOAT, false);
+                else
+                {
+                    _disableAttrib(ASize);
+                    _attrib1f(ASize, PointCloudView.DefaultPointSize);
+                }
                 _drawArrays(GL_POINTS, 0, _pointCount);
             }
             if (_liveCount > 0)
@@ -207,12 +223,21 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
                 Bind(_lNrm, ANrm, 3, GL_FLOAT, false);
                 _disableAttrib(ASel);
                 _attrib1f(ASel, 0);
+                _disableAttrib(ASize);
+                _attrib1f(ASize, PointCloudView.DefaultPointSize);
+                if (owner.CoverageColors)
+                {
+                    _uniform1f(Uniform(prog, "uCov"), 1);
+                    Bind(_lLev, ACov, 1, GL_UNSIGNED_BYTE, false);
+                }
                 _drawArrays(GL_POINTS, 0, _liveCount);
             }
         }
         _disableAttrib(APos);
         _disableAttrib(ANrm);
         _disableAttrib(ASel);
+        _disableAttrib(ASize);
+        _disableAttrib(ACov);
         _bindBuffer(GL_ARRAY_BUFFER, 0);
         _useProgram(0);
         _disable(GL_DEPTH_TEST);
@@ -227,11 +252,37 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
         {
             _liveVer = owner.LiveVersion;
             _liveCount = owner.GlLiveCount;
-            if (_liveCount > 0)
+            // Solo la coda nuova: a scansione in corso i punti dal vivo sono tutta la vista (milioni), e rimandarli
+            // tutti 20 volte al secondo costava quanto la nuvola intera. Il posto si prende a raddoppi.
+            if (owner.LiveResets != _liveResets)
             {
-                Data(_lPos, owner.GlLivePoints, 3 * _liveCount);
-                Data(_lNrm, owner.GlLiveNormals, 3 * _liveCount);
+                _liveResets = owner.LiveResets;
+                _liveSent = 0;
             }
+            if (_liveCount > _liveCap)
+            {
+                _liveCap = Math.Max(Math.Max(2 * _liveCap, _liveCount), 1 << 16);
+                foreach (int b in new[] { _lPos, _lNrm })
+                {
+                    _bindBuffer(GL_ARRAY_BUFFER, b);
+                    _bufferData(GL_ARRAY_BUFFER, (nint)_liveCap * 12, null, GL_DYNAMIC_DRAW);
+                }
+                _bindBuffer(GL_ARRAY_BUFFER, _lLev);
+                _bufferData(GL_ARRAY_BUFFER, _liveCap, null, GL_DYNAMIC_DRAW);
+                _liveSent = 0;
+            }
+            // livelli di copertura: il tratto cambiato tra i punti gia' mandati, poi la coda nuova
+            var (lo, hi) = owner.TakeLevelsDirty();
+            hi = Math.Min(hi, _liveSent);
+            if (hi > lo)
+                Levels(lo, hi - lo);
+            if (_liveCount > _liveSent)
+            {
+                Tail(_lPos, owner.GlLivePoints, 3 * _liveSent, 3 * (_liveCount - _liveSent));
+                Tail(_lNrm, owner.GlLiveNormals, 3 * _liveSent, 3 * (_liveCount - _liveSent));
+                Levels(_liveSent, _liveCount - _liveSent);
+            }
+            _liveSent = _liveCount;
         }
         if (owner.PointsVersion != _pointsVer)
         {
@@ -244,6 +295,14 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
             if (_pointHasN)
                 Data(_pNrm, n);
             _selVer = -1;
+        }
+        if (owner.SizesVersion != _sizesVer)
+        {
+            _sizesVer = owner.SizesVersion;
+            var s = owner.GlSizes;
+            _pointHasSize = s.Length == _pointCount && s.Length > 0;
+            if (_pointHasSize)
+                Data(_pSize, s);
         }
         if (owner.SelectionVersion != _selVer)
         {
@@ -292,6 +351,26 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
         {
             _bindBuffer(GL_ARRAY_BUFFER, buffer);
             _bufferData(GL_ARRAY_BUFFER, (nint)(count < 0 ? a.Length : count) * 4, q, GL_STATIC_DRAW);
+        }
+    }
+
+    /// <summary>count float da a[from] nello stesso posto del buffer (gia' grande abbastanza).</summary>
+    void Tail(int buffer, float[] a, int from, int count)
+    {
+        fixed (float* q = a)
+        {
+            _bindBuffer(GL_ARRAY_BUFFER, buffer);
+            _bufferSubData(GL_ARRAY_BUFFER, (nint)from * 4, (nint)count * 4, q + from);
+        }
+    }
+
+    /// <summary>count livelli di copertura da from nello stesso posto del buffer.</summary>
+    void Levels(int from, int count)
+    {
+        fixed (byte* q = owner.GlLiveLevels)
+        {
+            _bindBuffer(GL_ARRAY_BUFFER, _lLev);
+            _bufferSubData(GL_ARRAY_BUFFER, from, count, q + from);
         }
     }
 
@@ -349,15 +428,16 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
 
     // luce da sopra a sinistra verso la scena, piu' riempimento verso chi guarda (come il disegno software)
     const string PointVs = """
-        attribute vec3 aPos; attribute vec3 aNrm; attribute float aSel;
+        attribute vec3 aPos; attribute vec3 aNrm; attribute float aSel; attribute float aSize; attribute float aCov;
         uniform mat4 uMvp; uniform mat3 uRot; uniform vec3 uCenter; uniform float uDist; uniform float uF;
-        uniform float uHasN; uniform vec2 uDepth;
+        uniform float uHasN; uniform vec2 uDepth; uniform float uCov;
         varying vec3 vCol;
         void main() {
             vec3 v = uRot * (aPos - uCenter);
             float zc = v.z + uDist;
             gl_Position = uMvp * vec4(v, 1.0);
-            gl_PointSize = clamp(ceil(1.25 * uF / max(zc, 1.0)), 1.0, 6.0);
+            // aSize: diameter of the point (mm), from the density of the cloud around it after the scan
+            gl_PointSize = clamp(ceil(aSize * uF / max(zc, 1.0)), 1.0, 6.0);
             float li = 0.75;
             if (uHasN > 0.5) {
                 vec3 n = uRot * aNrm;
@@ -368,6 +448,14 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
             vec3 c = li * vec3(238.0 - 45.0 * t, 226.0 - 30.0 * t, 205.0 + 20.0 * t) / 255.0;
             if (aSel > 0.75) c = vec3(li + 40.0 / 255.0, c.g * 0.35, c.b * 0.3);
             else if (aSel > 0.25) c = li * vec3(110.0, 185.0, 255.0) / 255.0;
+            // Coverage (live points): how many times the cell has been seen, from dark to bright. The four colours
+            // differ by lightness first (luminance 53, 95, 151, 222 of 255), so they read without telling hues apart;
+            // the light only shades them a little (0.8 to 1), never enough to make one level look like another.
+            if (uCov > 0.5) {
+                vec3 k = aCov < 0.5 ? vec3(72.0, 40.0, 120.0) : aCov < 1.5 ? vec3(49.0, 104.0, 142.0)
+                       : aCov < 2.5 ? vec3(53.0, 183.0, 121.0) : vec3(253.0, 231.0, 37.0);
+                c = (0.8 + 0.2 * clamp(li, 0.0, 1.0)) * k / 255.0;
+            }
             vCol = clamp(c, 0.0, 1.0);
         }
         """;
@@ -416,6 +504,8 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
         BindAttrib(p, APos, "aPos");
         BindAttrib(p, ANrm, "aNrm");
         BindAttrib(p, ASel, "aSel");
+        BindAttrib(p, ASize, "aSize");
+        BindAttrib(p, ACov, "aCov");
         _linkProgram(p);
         _deleteShader(v);
         _deleteShader(f);
@@ -492,6 +582,7 @@ sealed unsafe class GlCloudSurface(PointCloudView owner) : OpenGlControlBase
         _attachShader = (delegate* unmanaged<int, int, void>)F("glAttachShader");
         _bindFramebuffer = (delegate* unmanaged<int, int, void>)F("glBindFramebuffer");
         _bufferData = (delegate* unmanaged<int, nint, void*, int, void>)F("glBufferData");
+        _bufferSubData = (delegate* unmanaged<int, nint, nint, void*, void>)F("glBufferSubData");
         _createShader = (delegate* unmanaged<int, int>)F("glCreateShader");
         _createProgram = (delegate* unmanaged<int>)F("glCreateProgram");
         _shaderSource = (delegate* unmanaged<int, int, byte**, int*, void>)F("glShaderSource");

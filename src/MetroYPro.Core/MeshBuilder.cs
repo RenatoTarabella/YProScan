@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Text.Unicode;
+
 namespace MetroYPro.Core;
 
 /// <summary>Mesh a triangoli: vertici (x,y,z consecutivi) e indici (3 per triangolo).</summary>
@@ -11,38 +14,103 @@ public sealed class TriMesh(float[] vertices, int[] triangles)
     /// <summary>STL binario (mm), la normale di ogni triangolo dall'ordine dei vertici.</summary>
     public void SaveStl(string path)
     {
-        using var w = new BinaryWriter(File.Create(path));
-        var header = new byte[80];
+        // i triangoli (50 byte l'uno) si preparano a blocchi in un vettore e si scrivono in un colpo: stessi byte di
+        // prima, senza 13 chiamate di scrittura e un vettore nuovo per triangolo
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
+        var header = new byte[84];
         System.Text.Encoding.ASCII.GetBytes("YProScan mesh (mm)").CopyTo(header, 0);
-        w.Write(header);
-        w.Write((uint)TriangleCount);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(80), (uint)TriangleCount);
+        fs.Write(header);
+        const int Tri = 50;
+        var buf = new byte[Tri * 8192];
+        int o = 0;
         for (int t = 0; t < TriangleCount; t++)
         {
             var a = V(Triangles[3 * t]); var b = V(Triangles[3 * t + 1]); var c = V(Triangles[3 * t + 2]);
             var n = (b - a).Cross(c - a);
             double l = n.Length;
             n = l > 0 ? n * (1 / l) : default;
-            foreach (var p in new[] { n, a, b, c })
+            var s = buf.AsSpan(o, Tri);
+            Put(s, n);
+            Put(s[12..], a);
+            Put(s[24..], b);
+            Put(s[36..], c);
+            s[48] = 0;
+            s[49] = 0;
+            o += Tri;
+            if (o == buf.Length)
             {
-                w.Write((float)p.X); w.Write((float)p.Y); w.Write((float)p.Z);
+                fs.Write(buf);
+                o = 0;
             }
-            w.Write((ushort)0);
+        }
+        fs.Write(buf, 0, o);
+
+        static void Put(Span<byte> s, V3 p)
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(s, (float)p.X);
+            BinaryPrimitives.WriteSingleLittleEndian(s[4..], (float)p.Y);
+            BinaryPrimitives.WriteSingleLittleEndian(s[8..], (float)p.Z);
         }
     }
 
     /// <summary>OBJ di testo (mm): vertici e facce, indici da 1.</summary>
     public void SaveObj(string path)
     {
-        using var w = new StreamWriter(path);
+        using var w = new Utf8LineWriter(path, 192);
         var inv = System.Globalization.CultureInfo.InvariantCulture;
-        w.Write("# YProScan mesh (mm)\n");
-        for (int i = 0; i < VertexCount; i++)
-            w.Write(string.Create(inv, $"v {Vertices[3 * i]:0.####} {Vertices[3 * i + 1]:0.####} {Vertices[3 * i + 2]:0.####}\n"));
-        for (int t = 0; t < TriangleCount; t++)
-            w.Write($"f {Triangles[3 * t] + 1} {Triangles[3 * t + 1] + 1} {Triangles[3 * t + 2] + 1}\n");
+        w.Write("# YProScan mesh (mm)\n"u8);
+        w.WriteLines(VertexCount, (int i, Span<byte> dest, out int k) =>
+            Utf8.TryWrite(dest, inv, $"v {Vertices[3 * i]:0.####} {Vertices[3 * i + 1]:0.####} {Vertices[3 * i + 2]:0.####}\n", out k));
+        w.WriteLines(TriangleCount, (int t, Span<byte> dest, out int k) =>
+            Utf8.TryWrite(dest, inv, $"f {Triangles[3 * t] + 1} {Triangles[3 * t + 1] + 1} {Triangles[3 * t + 2] + 1}\n", out k));
     }
 
     V3 V(int i) => new(Vertices[3 * i], Vertices[3 * i + 1], Vertices[3 * i + 2]);
+}
+
+/// <summary>
+/// File di testo scritto direttamente in byte (UTF-8, senza BOM), senza una stringa per riga e senza passare per i
+/// caratteri. Le righe numerate (<see cref="WriteLines"/>) si preparano a blocchi su piu' thread, ogni blocco nel suo
+/// vettore, e i blocchi si scrivono nell'ordine giusto: il file e' lo stesso, byte per byte, che dava StreamWriter con
+/// string.Create (il tempo era tutto nel trasformare i numeri in testo, milioni di righe su un thread solo).
+/// </summary>
+public sealed class Utf8LineWriter(string path, int maxLine = 512) : IDisposable
+{
+    /// <summary>Scrive la riga numero index in dest (con l'a capo) e dice quanti byte e' lunga; falso se non ci sta.</summary>
+    public delegate bool LineFormatter(int index, Span<byte> dest, out int written);
+
+    const int BlockLines = 4096;
+    readonly FileStream _fs = new(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
+
+    public void Write(ReadOnlySpan<byte> text) => _fs.Write(text);
+
+    public void WriteLines(int count, LineFormatter format)
+    {
+        int threads = Math.Max(1, Math.Min(Par.Threads, (count + BlockLines - 1) / BlockLines));
+        var bufs = new byte[threads][];
+        var lens = new int[threads];
+        for (int start = 0; start < count; start += threads * BlockLines)
+        {
+            int first = start, blocks = Math.Min(threads, (count - start + BlockLines - 1) / BlockLines);
+            Parallel.For(0, blocks, Par.Options, b =>
+            {
+                var buf = bufs[b] ??= new byte[BlockLines * maxLine];
+                int from = first + b * BlockLines, to = Math.Min(count, from + BlockLines), len = 0;
+                for (int i = from; i < to; i++)
+                {
+                    if (!format(i, buf.AsSpan(len, maxLine), out int k))
+                        throw new InvalidOperationException("Text line too long for the write buffer.");
+                    len += k;
+                }
+                lens[b] = len;
+            });
+            for (int b = 0; b < blocks; b++)
+                _fs.Write(bufs[b], 0, lens[b]);
+        }
+    }
+
+    public void Dispose() => _fs.Dispose();
 }
 
 /// <summary>
@@ -125,15 +193,55 @@ public static class MeshBuilder
         return res;
     }
 
+    /// <summary>
+    /// Reach of a point into the distance field, in spacings of the cloud around it (Build with radius 0). Env
+    /// METRO_MESH_REACH. On the Dark POP 4 scan of 2026-12-15 at 0.25 mm (1.83 M points), cloud points with no mesh
+    /// within 0.75 mm / mesh area more than 1 mm from any point: fixed 0.625 mm 5.6% / 0%, 1.5 spacings 4.2% / 0.04%,
+    /// 2 spacings 2.6% / 0.46%, 2.5 spacings 2.3% / 1.1%, 5 spacings 2.0% / 4.5%. Past 2 it mostly invents surface.
+    /// </summary>
+    public static double ReachFactor { get; set; } = double.TryParse(Environment.GetEnvironmentVariable("METRO_MESH_REACH"),
+        System.Globalization.CultureInfo.InvariantCulture, out double rf) ? rf : 2.0;
+
+    /// <summary>
+    /// Largest reach (mm) of a point into the distance field when it follows the spacing of the cloud (Build with
+    /// radius 0). Env METRO_MESH_MAXR.
+    /// </summary>
+    public static double MaxRadius { get; set; } = double.TryParse(Environment.GetEnvironmentVariable("METRO_MESH_MAXR"),
+        System.Globalization.CultureInfo.InvariantCulture, out double mr) ? mr : 2.0;
+
+    /// <summary>
+    /// radius: how far each point reaches into the distance field (mm). 0 = ReachFactor times the spacing of the cloud
+    /// around the point (CloudSpacing.Of; spacing: already computed for these points), never less than 2.5 cells nor
+    /// more than MaxRadius. A fixed 2.5 cells (0.625 mm at 0.25 mm) leaves gaps where the scanner saw fewer points than
+    /// the cell asks for, as on the steep sides of a joystick. smallParts: see SmallPartSize (-1 = SmallPartSize).
+    /// On a POP 4 Dark scan of 2026-12-15 at 0.25 mm, cloud points with no mesh within 0.75 mm: 5.6% before; 2.6%
+    /// with the reach of 2 spacings; 0.2% with the 8 mm pieces too.
+    /// </summary>
     public static TriMesh Build(float[] xyz, float[] normals, double cell = 0.5, double radius = 0,
-        int smoothing = 2, IProgress<string>? log = null)
+        int smoothing = 2, IProgress<string>? log = null, float[]? spacing = null, double smallParts = -1)
     {
-        if (radius <= 0)
-            radius = 2.5 * cell;
+        if (smallParts < 0)
+            smallParts = SmallPartSize;
         int n = xyz.Length / 3;
-        int reach = (int)Math.Ceiling(radius / cell);
-        double sigma2 = (radius * 0.6) * (radius * 0.6);
-        double r2 = radius * radius;
+        // reach of each point: grid steps, and in mm squared for the weight (sigma = 0.6 reach) and the cutoff
+        var pReach = new int[n];
+        var pSigma2 = new double[n];
+        var pR2 = new double[n];
+        if (radius > 0)
+            spacing = null;
+        double minR = 2.5 * cell, maxR = Math.Max(minR, MaxRadius);
+        // sotto minR il raggio e' lo stesso: non serve contare i vicini oltre la spaziatura che lo da'
+        if (radius <= 0 && (spacing is null || spacing.Length != n))
+            spacing = CloudSpacing.Of(xyz, minSpacing: ReachFactor > 0 ? minR / ReachFactor : 0);
+        int reach = 0;
+        for (int i = 0; i < n; i++)
+        {
+            double r = spacing is null ? radius : Math.Clamp(ReachFactor * spacing[i], minR, maxR);
+            pReach[i] = (int)Math.Ceiling(r / cell - 1e-9);
+            pSigma2[i] = (r * 0.6) * (r * 0.6);
+            pR2[i] = r * r;
+            reach = Math.Max(reach, pReach[i]);
+        }
         var opt = Par.Options;
 
         // 1. campo di distanza: somma pesata e peso per ogni vertice di griglia vicino a un punto
@@ -155,9 +263,10 @@ public static class MeshBuilder
             int lastId = -1;
             for (int i = 0; i < n; i++)
             {
-                for (long bx = (gx[i] - reach) >> BShift; bx <= (gx[i] + reach) >> BShift; bx++)
-                    for (long by = (gy[i] - reach) >> BShift; by <= (gy[i] + reach) >> BShift; by++)
-                        for (long bz = (gz[i] - reach) >> BShift; bz <= (gz[i] + reach) >> BShift; bz++)
+                int ri = pReach[i];
+                for (long bx = (gx[i] - ri) >> BShift; bx <= (gx[i] + ri) >> BShift; bx++)
+                    for (long by = (gy[i] - ri) >> BShift; by <= (gy[i] + ri) >> BShift; by++)
+                        for (long bz = (gz[i] - ri) >> BShift; bz <= (gz[i] + ri) >> BShift; bz++)
                         {
                             long key = Pack(bx, by, bz);
                             if (key == lastKey)
@@ -215,9 +324,11 @@ public static class MeshBuilder
                         for (int k = ob.First; k < ob.First + ob.Count; k++)
                         {
                             int i = order[k];
-                            long xa = Math.Max(gx[i] - reach, x0), xb = Math.Min(gx[i] + reach, x0 + BMask);
-                            long ya = Math.Max(gy[i] - reach, y0), yb = Math.Min(gy[i] + reach, y0 + BMask);
-                            long za = Math.Max(gz[i] - reach, z0), zb = Math.Min(gz[i] + reach, z0 + BMask);
+                            int ri = pReach[i];
+                            double sigma2 = pSigma2[i], r2 = pR2[i];
+                            long xa = Math.Max(gx[i] - ri, x0), xb = Math.Min(gx[i] + ri, x0 + BMask);
+                            long ya = Math.Max(gy[i] - ri, y0), yb = Math.Min(gy[i] + ri, y0 + BMask);
+                            long za = Math.Max(gz[i] - ri, z0), zb = Math.Min(gz[i] + ri, z0 + BMask);
                             if (xa > xb || ya > yb || za > zb)
                                 continue;
                             double px = xyz[3 * i], py = xyz[3 * i + 1], pz = xyz[3 * i + 2];
@@ -410,7 +521,7 @@ public static class MeshBuilder
         });
         log?.Report($"surface: {nVerts:N0} vertices, {tAll.Length / 3:N0} triangles");
 
-        var tArr = RemoveSmallParts(tAll, nVerts, 0.05, log);
+        var tArr = RemoveSmallParts(tAll, vArr, 0.05, smallParts, log);
         if (smoothing > 0)
         {
             var (adjStart, adj) = SmoothNeighbors(tArr, nVerts);
@@ -1646,9 +1757,26 @@ public static class MeshBuilder
         }
     }
 
-    /// <summary>Toglie i pezzi staccati con meno di minFraction dei triangoli del pezzo piu' grande (5%: via i resti dei marker).</summary>
-    static int[] RemoveSmallParts(int[] t, int nv, double minFraction, IProgress<string>? log)
+    /// <summary>
+    /// Default for Build's smallParts: a detached piece goes only if it is also smaller than this (mm, diagonal of
+    /// its box). Env METRO_MESH_SMALLPART. 5% of the largest piece alone took away whole surfaces in big scans: on a
+    /// POP 4 Dark scan of 2026-12-15 (19 M triangles) the cap of a joystick and pieces up to 64 mm, 5.6% of the cloud
+    /// without mesh. With 8 mm too, 0.2%: what still goes are specks around the scan.
+    /// 10 mm e non 8 (17/12/2026): margine per i pezzi di piatto o di marker staccati dall'oggetto; sulle scansioni MetroY Pro cambia solo canon, due scaglie di 8-10 mm al bordo.
+    /// </summary>
+    public static double SmallPartSize { get; set; } = double.TryParse(Environment.GetEnvironmentVariable("METRO_MESH_SMALLPART"),
+        System.Globalization.CultureInfo.InvariantCulture, out double sp) ? sp : 10.0;
+
+    /// <summary>METRO_MESH_PARTSLOG=1: nel registro i triangoli dei pezzi piccoli per grandezza (per le prove).</summary>
+    static readonly bool LogSmallParts = Environment.GetEnvironmentVariable("METRO_MESH_PARTSLOG") == "1";
+
+    /// <summary>
+    /// Toglie i pezzi staccati con meno di minFraction dei triangoli del pezzo piu' grande (5%: via i resti dei marker).
+    /// Only those smaller than maxSize mm too (diagonal of their box; 0 = keep every piece).
+    /// </summary>
+    static int[] RemoveSmallParts(int[] t, float[] v, double minFraction, double maxSize, IProgress<string>? log)
     {
+        int nv = v.Length / 3;
         var parent = new int[nv];
         for (int i = 0; i < nv; i++)
             parent[i] = i;
@@ -1675,16 +1803,54 @@ public static class MeshBuilder
         if (parts == 0)
             return t;
         int min = (int)(max * minFraction);
+        // box of each piece small by triangles: it goes only if it is also small in mm. One slot per small piece, not
+        // a box per vertex: two float[3 nv] were about 230 MB at peak on a 19 M triangle mesh
+        var slot = new int[nv];
+        int nSmall = 0;
+        for (int i = 0; i < nv; i++)
+            slot[i] = size[i] > 0 && size[i] < min ? nSmall++ : -1;
+        var box = new float[nSmall * 6];                // min x y z, max x y z
+        for (int s = 0; s < nSmall; s++)
+        {
+            box[6 * s] = box[6 * s + 1] = box[6 * s + 2] = float.MaxValue;
+            box[6 * s + 3] = box[6 * s + 4] = box[6 * s + 5] = float.MinValue;
+        }
+        for (int i = 0; i < nv; i++)
+        {
+            int s = slot[Find(i)];
+            if (s < 0)
+                continue;
+            for (int a = 0; a < 3; a++)
+            {
+                box[6 * s + a] = Math.Min(box[6 * s + a], v[3 * i + a]);
+                box[6 * s + 3 + a] = Math.Max(box[6 * s + 3 + a], v[3 * i + a]);
+            }
+        }
+        var drop = new bool[nSmall];
+        var hist = LogSmallParts ? new int[8] : null;
+        for (int i = 0; i < nv; i++)
+        {
+            int s = slot[i];
+            if (s < 0)
+                continue;
+            double dx = box[6 * s + 3] - box[6 * s], dy = box[6 * s + 4] - box[6 * s + 1], dz = box[6 * s + 5] - box[6 * s + 2];
+            double diag = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+            drop[s] = diag < maxSize;
+            if (hist is not null)
+                hist[Math.Min(7, (int)Math.Log2(Math.Max(1, diag)))] += size[i];
+        }
+        if (hist is not null)
+            log?.Report("small pieces' triangles by size (mm) <2 2-4 4-8 8-16 16-32 32-64 64-128 >128: " + string.Join(" ", hist));
         int keptTris = 0, keptParts = 0;
         for (int i = 0; i < nv; i++)
-            if (size[i] > 0 && size[i] >= min)
+            if (size[i] > 0 && !(slot[i] >= 0 && drop[slot[i]]))
             {
                 keptParts++;
                 keptTris += size[i];
             }
         var keep = new int[3 * keptTris];
         for (int i = 0, o = 0; i < t.Length; i += 3)
-            if (size[Find(t[i])] >= min)
+            if (slot[Find(t[i])] is int s && (s < 0 || !drop[s]))
             {
                 keep[o++] = t[i]; keep[o++] = t[i + 1]; keep[o++] = t[i + 2];
             }

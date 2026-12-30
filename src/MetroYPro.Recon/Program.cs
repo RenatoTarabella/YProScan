@@ -666,6 +666,13 @@ if (args.Length >= 5 && args[0] == "marktrack")
     return 0;
 }
 
+// metro-recon liveview <camparam.yaml> <laser_planes.json> <cartella_fotogrammi> <prefisso_out> [rallenta] [voxel]
+//   quello che la vista 3D mostrerebbe dal vivo, riga per riga (vedi LiveView.cs)
+if (args.Length >= 5 && args[0] == "liveview")
+    return LiveView.Run(args);
+if (args.Length >= 5 && args[0] == "exbench")
+    return ExBench.Run(args);
+
 // metro-recon rtbench <camparam.yaml> <laser_planes.json> <cartella_fotogrammi> <thread> <attesa_max> [velocita']
 //   come l'app dal vivo: i fotogrammi arrivano al ritmo della registrazione (tempo nel nome del file) e quelli che la
 //   ricostruzione non riesce a seguire si saltano. Dice quanti ne ha elaborati e saltati, poi fa la fine scansione.
@@ -734,6 +741,9 @@ if (args.Length >= 5 && args[0] == "prep")
 {
     using var pc0 = new StereoCalibration(args[1]);
     var psw = System.Diagnostics.Stopwatch.StartNew();
+    // METRO_GLOSSY=1: le soglie di "Dark glossy / flat faces", come nel comando scan
+    if (Environment.GetEnvironmentVariable("METRO_GLOSSY") == "1")
+        FrameProcessor.ForObject(true, true);
     FrameCache.Build(pc0, new LaserPlanes(args[2]), args[3], args[4], 4);
     Console.WriteLine($"{args[4]}: {new FileInfo(args[4]).Length / 1048576} MB in {psw.Elapsed.TotalSeconds:0} s");
     return 0;
@@ -895,31 +905,59 @@ if (args.Length >= 6 && args[0] == "scan")
     using var sc = new StereoCalibration(args[1]);
     var lp = new LaserPlanes(args[2]);
     var proc = new FrameProcessor(sc, lp);
+    // METRO_REMOVE_PLATE=1: come "Remove plate" dell'app (la nuvola finale senza la base)
+    ScanSession.RemovePlate = Environment.GetEnvironmentVariable("METRO_REMOVE_PLATE") == "1";
     ScanSession session = new ScanSession(lp) { Window = double.TryParse(Environment.GetEnvironmentVariable("METRO_WINDOW"), System.Globalization.CultureInfo.InvariantCulture, out double wnd0) ? wnd0 : 0.5, MinWindows = int.TryParse(Environment.GetEnvironmentVariable("METRO_MINWIN"), out int mw0) ? mw0 : 3, Voxel = args.Length > 6 ? double.Parse(args[6], System.Globalization.CultureInfo.InvariantCulture) : 0.5 };
+    // METRO_GLOSSY=1: come la casella "Dark glossy / flat faces" dell'app (soglie basse delle linee e 5 momenti di conferma)
+    if (Environment.GetEnvironmentVariable("METRO_GLOSSY") == "1")
+    {
+        session = ScanSession.ForGlossyDark(lp, session.Voxel);
+        FrameProcessor.ForObject(true, true);
+    }
     var files = Directory.GetFiles(args[3], "*.jpg").Order().ToArray();
     // Full Field: fotogrammi .bin compressi (profondita' dello scanner)
-    bool ff = files.Length == 0;
+    // METRO_FRAMES=file.frames: i fotogrammi gia' elaborati dal comando prep (con lo stesso METRO_GLOSSY) al posto
+    // dei JPEG della cartella: per misurare la fine scansione senza rifare ogni volta l'estrazione
+    var cached = Environment.GetEnvironmentVariable("METRO_FRAMES") is { Length: > 0 } framesPath ? FrameCache.Load(framesPath) : null;
+    bool ff = files.Length == 0 && cached is null;
     if (ff)
         files = Directory.GetFiles(args[3], "*.bin").Order().ToArray();
     var ffProc = new FullFieldProcessor(sc);
     if (ff && Environment.GetEnvironmentVariable("METRO_FF_DEFAULTS") != "0")
         session = ScanSession.ForFullField(lp, session.Voxel);
     int every = int.Parse(args[4]);
+    int total = cached?.Count ?? files.Length;
+    // un fotogramma ogni N: gli altri si lasciano subito (memoria)
+    if (cached is not null && every > 1)
+        for (int i = 0; i < cached.Count; i++)
+            if (i % every != 0)
+                cached[i] = null!;
     var sw = System.Diagnostics.Stopwatch.StartNew();
     int n = 0;
     long tkProc = 0, tkAdd = 0, maxAdd = 0;
-    for (int i = 0; i < files.Length; i += every, n++)
+    for (int i = 0; i < total; i += every, n++)
     {
-        // il nome contiene il tempo: f00598_0009.574.jpg (senza tempo: 8 fotogrammi al secondo)
-        var name = Path.GetFileNameWithoutExtension(files[i]);
-        double t = name.Contains('_')
-            ? double.Parse(name[(name.IndexOf('_') + 1)..], System.Globalization.CultureInfo.InvariantCulture)
-            : i / 8.0;
-        var bytes = File.ReadAllBytes(files[i]);
-        if (ff && !FullFieldFrame.IsFullField(bytes))
-            continue;
+        FrameData fd;
+        double t;
         long t0 = sw.ElapsedTicks;
-        var fd = ff ? ffProc.Process(bytes, t) : proc.Process(bytes, t);
+        if (cached is not null)
+        {
+            fd = cached[i];
+            t = fd.Time;
+        }
+        else
+        {
+            // il nome contiene il tempo: f00598_0009.574.jpg (senza tempo: 8 fotogrammi al secondo)
+            var name = Path.GetFileNameWithoutExtension(files[i]);
+            t = name.Contains('_')
+                ? double.Parse(name[(name.IndexOf('_') + 1)..], System.Globalization.CultureInfo.InvariantCulture)
+                : i / 8.0;
+            var bytes = File.ReadAllBytes(files[i]);
+            if (ff && !FullFieldFrame.IsFullField(bytes))
+                continue;
+            t0 = sw.ElapsedTicks;
+            fd = ff ? ffProc.Process(bytes, t) : proc.Process(bytes, t);
+        }
         long t1 = sw.ElapsedTicks;
         bool posed = session.Add(fd);
         long t2 = sw.ElapsedTicks;
@@ -945,6 +983,9 @@ if (args.Length >= 6 && args[0] == "scan")
     var pts = session.GetPoints();
     Console.WriteLine($"dopo ottimizzazione: pose {session.Posed}, punti {pts.Length / 3}, marker {session.MarkerCount}, chiusure {session.LoopStats.Loops}, fusi {session.LoopStats.Merged}, scartati {session.Rejected}, recuperati {session.Recovered}, {sw.Elapsed.TotalSeconds - tProc:0.0} s");
     Console.WriteLine("passaggi: " + session.FinishTimes);
+    // METRO_STATEHASH=1: impronta dei cubetti, delle pose, dei piani scelti e della nuvola (prove di identita')
+    if (Environment.GetEnvironmentVariable("METRO_STATEHASH") == "1")
+        Console.WriteLine("impronta: " + session.StateHash());
     if (Environment.GetEnvironmentVariable("METRO_PLATE") == "1")
     {
         var mm = session.MarkerMap().Select(m => new OpenCvSharp.Vec3d(m.X, m.Y, m.Z)).ToList();
@@ -961,7 +1002,7 @@ if (args.Length >= 6 && args[0] == "scan")
     {
         using (var sfw = new BinaryWriter(new System.IO.Compression.GZipStream(File.Create(stPath), System.IO.Compression.CompressionLevel.Fastest)))
             session.SaveState(sfw);
-        var again = ff ? ScanSession.ForFullField(lp, session.Voxel) : new ScanSession(lp) { Voxel = session.Voxel, MinWindows = session.MinWindows, Window = session.Window };
+        var again = ff ? ScanSession.ForFullField(lp, session.Voxel) : new ScanSession(lp) { Voxel = session.Voxel, MinWindows = session.MinWindows, Window = session.Window, GlossyDark = session.GlossyDark };
         using (var sfr = new BinaryReader(new System.IO.Compression.GZipStream(File.OpenRead(stPath), System.IO.Compression.CompressionMode.Decompress)))
             again.LoadState(sfr);
         var c1 = session.GetCloud();
@@ -1092,6 +1133,11 @@ if (args.Length >= 4 && args[0] == "meshbench")
         mesh.SaveStl(args[3]);
     return 0;
 }
+
+// metro-recon projbench <laser_planes.json> <progetto.myscan> <cartella_out> [nomesh] [nohash] [keep] [sessioncloud]
+//   tempi di apertura e salvataggio del progetto, nuvola per la vista, mesh ed esportazioni: vedi ProjBench.
+if (args.Length >= 4 && args[0] == "projbench")
+    return ProjBench.Run(args);
 
 // metro-recon holebench <nuvola.bin> <cella mm> [passate di lisciatura=2]
 //   le toppe dei buchi su una mesh vera (nuvola salvata con METRO_CLOUDBIN): vedi HoleBench.

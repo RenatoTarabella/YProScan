@@ -36,6 +36,7 @@ public sealed class PointCloudView : Panel
 
     float[] _pts = [];
     float[] _nrm = [];
+    float[] _size = [];                                 // point diameter (mm) of each point; empty = DefaultPointSize
     TriMesh? _mesh;
     double _cx, _cy, _cz, _radius = 100;
     double _yaw, _pitch, _dist = 300, _panX, _panY;
@@ -206,22 +207,41 @@ public sealed class PointCloudView : Panel
     // dati per la scheda video: cosa e' cambiato dall'ultimo invio
     internal float[] GlPoints => _pts;
     internal float[] GlNormals => _nrm;
+    internal float[] GlSizes => _size;
+    internal int SizesVersion { get; private set; }
     internal bool[] GlSelection => _sel;
     internal TriMesh? GlMesh => _mesh;
     internal float[] GlMeshNormals => _meshNrm;
-    internal int PointsVersion { get; private set; }
+    public int PointsVersion { get; private set; }
     internal int SelectionVersion { get; private set; }
     internal int MeshVersion { get; private set; }
 
     /// <summary>Quello che serve per disegnare: matrice, centro, distanza, fuoco e spostamento (pixel del dispositivo).</summary>
     internal (double[] M, double Cx, double Cy, double Cz, double Dist, double Radius, double F, double PanX, double PanY)? GlView(int w, int h)
     {
-        if (ViewPoints.Length == 0)
+        if (!HasGeometry)
             return null;
         if (!_hasView)
             ComputeView();
         var (f, ox, oy) = Lens(w, h);
         return (ViewMatrix(), _cx, _cy, _cz, _dist, _radius, f, ox, oy);
+    }
+
+    /// <summary>Point diameter (mm) without sizes of their own: during the scan, and in the live preview.</summary>
+    public const float DefaultPointSize = 1.25f;
+
+    /// <summary>
+    /// A diameter (mm) for each point of the cloud on screen (EditableCloud.PointSizes), for the points given to
+    /// SetPoints at version pointsVersion; ignored if the points have changed since (falso: non usate).
+    /// </summary>
+    public bool SetPointSizes(float[] sizes, int pointsVersion)
+    {
+        if (pointsVersion != PointsVersion || sizes.Length != _pts.Length / 3)
+            return false;
+        _size = sizes;
+        SizesVersion++;
+        Redraw();
+        return true;
     }
 
     /// <summary>Nuovi punti (x,y,z consecutivi, mm). La vista si centra da sola la prima volta.</summary>
@@ -231,6 +251,8 @@ public sealed class PointCloudView : Panel
         PointsVersion++;
         ClearLive();
         _nrm = normals is not null && normals.Length == xyz.Length ? normals : [];
+        _size = [];
+        SizesVersion++;
         if (_sel.Length != xyz.Length / 3)
         {
             _sel = new bool[xyz.Length / 3];
@@ -242,19 +264,89 @@ public sealed class PointCloudView : Panel
         Redraw();
     }
 
-    // anteprima dal vivo: punti aggiunti dopo l'ultima SetPoints, disegnati sopra la nuvola (solo OpenGL)
+    // anteprima dal vivo: punti aggiunti dopo l'ultima SetPoints, disegnati sopra la nuvola (solo OpenGL).
+    // A scansione in corso la vista cresce cosi' e basta: la nuvola intera non si sostituisce piu' ogni 0,8 s.
     float[] _livePts = new float[3 * 4096], _liveNrm = new float[3 * 4096];
     int _liveLen;                                       // float usati
     internal float[] GlLivePoints => _livePts;
     internal float[] GlLiveNormals => _liveNrm;
     internal int GlLiveCount => _liveLen / 3;
     internal int LiveVersion { get; private set; }
+    /// <summary>Quante volte i punti dal vivo sono ripartiti da zero: la scheda video rimanda tutto, altrimenti solo la coda nuova.</summary>
+    internal int LiveResets { get; private set; }
 
-    /// <summary>Aggiunge punti alla vista senza rifare la nuvola; spariscono alla SetPoints seguente, che li contiene gia'.</summary>
-    public void AppendPoints(float[] xyz, float[] normals)
+    // Copertura: il livello di ogni punto dal vivo (quante volte e' stato visto il suo cubetto), che ne fa il colore
+    // dal scuro al chiaro. Alla scheda video va il tratto di livelli cambiato, non tutti i punti.
+    readonly LiveCoverage _cov = new();
+    int _covLo = int.MaxValue, _covHi;
+    bool _coverageColors = true;
+    internal byte[] GlLiveLevels => _cov.Levels;
+    /// <summary>Punti dal vivo per livello di copertura.</summary>
+    public int[] CoverageHistogram => _cov.Histogram;
+
+    /// <summary>Tratto di livelli [Lo, Hi) cambiato dall'ultima chiamata (vuoto: Hi = 0).</summary>
+    internal (int Lo, int Hi) TakeLevelsDirty()
     {
-        if (xyz.Length == 0 || normals.Length != xyz.Length || !GlReady || _mesh is not null)
+        var r = (_covLo, _covHi);
+        (_covLo, _covHi) = (int.MaxValue, 0);
+        return r;
+    }
+
+    /// <summary>
+    /// I punti dal vivo colorati per copertura (scuro = visto poco, chiaro = visto abbastanza) invece che con la luce
+    /// normale. Vale solo per i punti dal vivo: la nuvola intera (pausa, fine scansione) ha sempre i suoi colori.
+    /// </summary>
+    public bool CoverageColors
+    {
+        get => _coverageColors;
+        set
+        {
+            if (_coverageColors == value)
+                return;
+            _coverageColors = value;
+            Redraw();
+        }
+    }
+
+    /// <summary>Punti in vista: la nuvola piu' quelli aggiunti dal vivo.</summary>
+    public int ShownPoints => _pts.Length / 3 + _liveLen / 3;
+
+    /// <summary>C'e' qualcosa da disegnare (anche solo punti dal vivo: una scansione nuova parte senza nuvola).</summary>
+    bool HasGeometry => ViewPoints.Length > 0 || (_mesh is null && _liveLen > 0);
+
+    /// <summary>Quello che si disegna, a pezzi: la mesh, oppure la nuvola e i punti dal vivo.</summary>
+    (float[] A, int N)[] Drawn => _mesh is { } m ? [(m.Vertices, m.Vertices.Length / 3)] : [(_pts, _pts.Length / 3), (_livePts, _liveLen / 3)];
+
+    /// <summary>Al massimo max punti di quello che si disegna, presi a passo fisso (tutti se sono meno).</summary>
+    (float[] Xs, float[] Ys, float[] Zs) Sample(int max)
+    {
+        var parts = Drawn;
+        long n = 0;
+        foreach (var (_, k) in parts)
+            n += k;
+        int step = (int)Math.Max(1, (n + max - 1) / max), m = 0;
+        foreach (var (_, k) in parts)
+            m += (k + step - 1) / step;
+        var xs = new float[m]; var ys = new float[m]; var zs = new float[m];
+        int o = 0;
+        foreach (var (a, k) in parts)
+            for (int i = 0; i < k; i += step, o++)
+            {
+                xs[o] = a[3 * i]; ys[o] = a[3 * i + 1]; zs[o] = a[3 * i + 2];
+            }
+        return (xs, ys, zs);
+    }
+
+    /// <summary>
+    /// Aggiunge punti alla vista senza rifare la nuvola; spariscono alla SetPoints seguente (che li contiene gia', o li
+    /// sostituisce). Costa quanto i punti nuovi: alla scheda video va solo la coda.
+    /// ids: il numero che la sessione ha dato a ogni punto (per i cambi di livello di copertura che seguiranno).
+    /// </summary>
+    public void AppendPoints(float[] xyz, float[] normals, int[] ids)
+    {
+        if (xyz.Length == 0 || normals.Length != xyz.Length || ids.Length != xyz.Length / 3 || !GlReady || _mesh is not null)
             return;
+        _cov.Append(ids);
         if (_liveLen + xyz.Length > _livePts.Length)
         {
             int n = Math.Max(2 * _livePts.Length, _liveLen + xyz.Length);
@@ -265,15 +357,55 @@ public sealed class PointCloudView : Panel
         Array.Copy(normals, 0, _liveNrm, _liveLen, normals.Length);
         _liveLen += xyz.Length;
         LiveVersion++;
+        // scansione nuova: la prima inquadratura dai primi punti dal vivo (prima la dava la prima nuvola intera)
+        if (!_hasView && ShownPoints >= 100)
+            ComputeView();
         Redraw();
+    }
+
+    /// <summary>
+    /// La vista dal vivo rifatta da capo (ScanSession.RefreshLive): tutti punti dal vivo, ognuno col suo livello di
+    /// copertura. Prende il posto della nuvola e dei punti dal vivo di prima.
+    /// </summary>
+    public void SetLivePoints(ScanSession.LiveCloud c)
+    {
+        SetPoints([], []);
+        if (c.Xyz.Length == 0 || !GlReady || _mesh is not null)
+            return;
+        AppendPoints(c.Xyz, c.Normals, c.Ids);
+        _cov.Reset(c.Ids, c.Levels);
+    }
+
+    /// <summary>Punti dal vivo saliti di livello di copertura (numeri della sessione): cambiano colore.</summary>
+    public void UpdateCoverage(int[] ids, byte[] levels)
+    {
+        if (ids.Length == 0)
+            return;
+        var (lo, hi) = _cov.Update(ids, levels);
+        if (hi == 0)
+            return;
+        _covLo = Math.Min(_covLo, lo);
+        _covHi = Math.Max(_covHi, hi);
+        LiveVersion++;
+        if (_coverageColors)
+            Redraw();
     }
 
     void ClearLive()
     {
+        _cov.Clear();
+        (_covLo, _covHi) = (int.MaxValue, 0);
         if (_liveLen == 0)
             return;
         _liveLen = 0;
         LiveVersion++;
+        LiveResets++;
+        // dopo una scansione lunga il vettore tiene milioni di punti: non resta occupato a scansione finita
+        if (_livePts.Length > 3 * (1 << 20))
+        {
+            _livePts = new float[3 * 4096];
+            _liveNrm = new float[3 * 4096];
+        }
     }
 
     /// <summary>Mostra una mesh al posto della nuvola (null = torna alla nuvola).</summary>
@@ -340,7 +472,7 @@ public sealed class PointCloudView : Panel
     /// <summary>La prospettiva attuale in pixel del dispositivo (la stessa del disegno).</summary>
     ViewProjection? CurrentProjection()
     {
-        if (ViewPoints.Length == 0)
+        if (!HasGeometry)
             return null;
         if (!_hasView)
             ComputeView();
@@ -484,16 +616,10 @@ public sealed class PointCloudView : Panel
     /// </summary>
     public void Follow(V3 eye)
     {
-        var pts = ViewPoints;
-        int n = pts.Length / 3;
-        if (n < 100)
+        var (xs, ys, zs) = Sample(20000);
+        int m = xs.Length;
+        if (m < 100)
             return;
-        int step = Math.Max(1, n / 20000), m = (n + step - 1) / step;
-        var xs = new float[m]; var ys = new float[m]; var zs = new float[m];
-        for (int k = 0, i = 0; k < m; k++, i += step)
-        {
-            xs[k] = pts[3 * i]; ys[k] = pts[3 * i + 1]; zs[k] = pts[3 * i + 2];
-        }
         double cx = Median(xs), cy = Median(ys), cz = Median(zs);
         var d = new float[m];
         for (int k = 0; k < m; k++)
@@ -569,7 +695,7 @@ public sealed class PointCloudView : Panel
     /// </summary>
     public void ScannerView(Pose pose)
     {
-        if (_camera is not { } cam || ViewPoints.Length < 300)
+        if (_camera is not { } cam || (_mesh is null ? ShownPoints : ViewPoints.Length / 3) < 100)
             return;
         if (!_hasView)
             ComputeView();
@@ -650,19 +776,15 @@ public sealed class PointCloudView : Panel
     /// <summary>Centro, raggio e distanza dalla geometria attuale (senza ridisegnare).</summary>
     void ComputeView(bool keepAngles = false)
     {
-        var pts = ViewPoints;
-        int n = pts.Length / 3;
+        // con i punti dal vivo un campione (qui si passa a scansione in corso); altrimenti tutti, come prima
+        var (xs, ys, zs) = Sample(_mesh is null && _liveLen > 0 ? 200000 : int.MaxValue);
+        int n = xs.Length;
         if (n == 0)
         {
             _hasView = false;
             return;
         }
         // centro e raggio robusti (mediana e 90-esimo percentile)
-        var xs = new float[n]; var ys = new float[n]; var zs = new float[n];
-        for (int i = 0; i < n; i++)
-        {
-            xs[i] = pts[3 * i]; ys[i] = pts[3 * i + 1]; zs[i] = pts[3 * i + 2];
-        }
         if (_second >= 0 && _mesh is null)
         {
             // due scansioni affiancate: la mediana cadrebbe su una sola; si inquadra la scatola che le tiene tutte e due
@@ -937,9 +1059,7 @@ public sealed class PointCloudView : Panel
     {
         if (_mouseAt is not { } at)
             return false;
-        var pts = ViewPoints;
-        int n = pts.Length / 3;
-        if (n == 0)
+        if (!HasGeometry)
             return false;
         double sc = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
         int w = Math.Max(1, (int)(Bounds.Width * sc)), h = Math.Max(1, (int)(Bounds.Height * sc));
@@ -952,35 +1072,38 @@ public sealed class PointCloudView : Panel
         // il piu' vicino a chi guarda tra i punti entro r pixel dal mouse; se non c'e' niente si allarga
         foreach (double r in new[] { 6 * sc, 20 * sc })
         {
+            float[] bestIn = [];
             var lockObj = new object();
             int best = -1;
             double bestZ = double.MaxValue, bx = 0, by = 0;
-            Parallel.For(0, (n + 65535) / 65536, ch =>
-            {
-                int lb = -1;
-                double lz = double.MaxValue, lx = 0, ly = 0;
-                int end = Math.Min(n, (ch + 1) * 65536);
-                for (int i = ch * 65536; i < end; i++)
+            // la nuvola e, a scansione in corso, i punti dal vivo
+            foreach (var (pts, n) in Drawn)
+                Parallel.For(0, (n + 65535) / 65536, ch =>
                 {
-                    double x = pts[3 * i] - cx, y = pts[3 * i + 1] - cy, z = pts[3 * i + 2] - cz;
-                    double zc = M[6] * x + M[7] * y + M[8] * z + dist;
-                    if (zc < 1 || zc >= lz)
-                        continue;
-                    double x1 = M[0] * x + M[1] * y + M[2] * z, y2 = M[3] * x + M[4] * y + M[5] * z;
-                    double su = w / 2.0 + f * x1 / zc + px, sv = h / 2.0 + f * y2 / zc + py;
-                    if (Math.Abs(su - u) > r || Math.Abs(sv - v) > r)
-                        continue;
-                    (lb, lz, lx, ly) = (i, zc, x1, y2);
-                }
-                if (lb >= 0)
-                    lock (lockObj)
-                        if (lz < bestZ)
-                            (best, bestZ, bx, by) = (lb, lz, lx, ly);
-            });
+                    int lb = -1;
+                    double lz = double.MaxValue, lx = 0, ly = 0;
+                    int end = Math.Min(n, (ch + 1) * 65536);
+                    for (int i = ch * 65536; i < end; i++)
+                    {
+                        double x = pts[3 * i] - cx, y = pts[3 * i + 1] - cy, z = pts[3 * i + 2] - cz;
+                        double zc = M[6] * x + M[7] * y + M[8] * z + dist;
+                        if (zc < 1 || zc >= lz)
+                            continue;
+                        double x1 = M[0] * x + M[1] * y + M[2] * z, y2 = M[3] * x + M[4] * y + M[5] * z;
+                        double su = w / 2.0 + f * x1 / zc + px, sv = h / 2.0 + f * y2 / zc + py;
+                        if (Math.Abs(su - u) > r || Math.Abs(sv - v) > r)
+                            continue;
+                        (lb, lz, lx, ly) = (i, zc, x1, y2);
+                    }
+                    if (lb >= 0)
+                        lock (lockObj)
+                            if (lz < bestZ)
+                                (best, bestZ, bx, by, bestIn) = (lb, lz, lx, ly, pts);
+                });
             if (best < 0)
                 continue;
             // centro nel punto, distanza = la sua profondita'; lo spostamento laterale lo lascia sotto il mouse
-            _cx = pts[3 * best]; _cy = pts[3 * best + 1]; _cz = pts[3 * best + 2];
+            _cx = bestIn[3 * best]; _cy = bestIn[3 * best + 1]; _cz = bestIn[3 * best + 2];
             _dist = bestZ;
             _panX += f * bx / bestZ;
             _panY += f * by / bestZ;

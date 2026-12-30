@@ -168,6 +168,121 @@ public sealed class EditableCloud
     }
 
     /// <summary>
+    /// Points off the surface their neighbours make: farther from the plane they fit than threshold
+    /// times the spacing of the cloud around the point (CloudSpacing.Of, the same that sets the size the
+    /// points are drawn at), and than 3 times the scatter of the neighbours themselves off their plane (so a curved
+    /// surface stays). Neighbours within reach spacings, between 0.4 and 1.5 mm. A point floating 0.2 mm over
+    /// a fine cloud has as many neighbours as one on it, so Isolated does not see it; drawn at the size of a fine
+    /// cloud it shows as a speck over the surface.
+    /// La soglia utile sta sotto reach: lo scarto dal piano dei vicini non supera il raggio in cui si cercano, e un
+    /// punto fuori posto ha attorno una nuvola rada (spaziatura grande). Sulle nuvole MetroY Pro a 0,25 mm oltre
+    /// 2,5 spaziature non passa quasi niente (0-51 punti su 0,5-1,7 milioni), a 3 niente: vedi NoiseThreshold.
+    /// ct: per lasciar perdere un conto che non serve piu' (OperationCanceledException).
+    /// </summary>
+    public bool[] OffSurface(float[]? spacing = null, double threshold = 1.0, double reach = 3.0, CancellationToken ct = default)
+    {
+        const double Scatter = 3.0;
+        spacing = spacing is not null && spacing.Length == Count ? spacing : CloudSpacing.Of(Xyz);
+        const double MinR = 0.4, MaxR = 1.5;
+        var grid = new SpatialGrid(Xyz, MaxR);
+        var bad = new bool[Count];
+        var xyz = Xyz;
+        var opt = Par.Options;
+        opt.CancellationToken = ct;
+        Parallel.For(0, Count, opt, () => new List<int>(256), (i, _, nb) =>
+        {
+            double r = Math.Clamp(reach * spacing[i], MinR, MaxR), r2 = r * r;
+            double px = xyz[3 * i], py = xyz[3 * i + 1], pz = xyz[3 * i + 2];
+            nb.Clear();
+            grid.ForNeighbors(px, py, pz, j =>
+            {
+                if (j != i && Dist2(i, j) <= r2)
+                    nb.Add(j);
+                return nb.Count < 200;
+            });
+            if (nb.Count < 8)
+                return nb;                      // too few to say (Isolated is for these)
+            // the neighbours' plane: their centroid and the direction they scatter least along (not the stored
+            // normals: at the edges of the scan, seen at a grazing angle, those lean, and the shift of the centroid
+            // inward looked like an offset)
+            double cx = 0, cy = 0, cz = 0;
+            foreach (int j in nb)
+            {
+                cx += xyz[3 * j]; cy += xyz[3 * j + 1]; cz += xyz[3 * j + 2];
+            }
+            cx /= nb.Count; cy /= nb.Count; cz /= nb.Count;
+            double xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+            foreach (int j in nb)
+            {
+                double dx = xyz[3 * j] - cx, dy = xyz[3 * j + 1] - cy, dz = xyz[3 * j + 2] - cz;
+                xx += dx * dx; xy += dx * dy; xz += dx * dz; yy += dy * dy; yz += dy * dz; zz += dz * dz;
+            }
+            var (nx, ny, nz, smallest) = PlaneNormal(xx, xy, xz, yy, yz, zz);
+            // the neighbours' own scatter off that plane: large where the surface curves (a rounded rim, the edge of a
+            // cylinder), where a point off the plane is still on the surface
+            double sigma = Math.Sqrt(Math.Max(0, smallest) / nb.Count);
+            double off = Math.Abs((px - cx) * nx + (py - cy) * ny + (pz - cz) * nz);
+            bad[i] = off > threshold * spacing[i] && off > Scatter * sigma;
+            return nb;
+        }, _ => { });
+        return bad;
+    }
+
+    /// <summary>
+    /// Il cursore Noise selection (1-10, a destra piu' rumore) come soglia di OffSurface, in spaziature della nuvola:
+    /// 2 a sinistra, 1 a meta' (5), 0,25 a destra, con lo stesso rapporto a ogni passo nei due tratti. Nella PR 4
+    /// partiva da 3, pari al raggio dei vicini: a 1 non passava nessun punto (restavano solo gli isolati). Da 5 a 10
+    /// e' come nella PR (a 5 era 0,994). Punti fuori superficie su cinque nuvole MetroY Pro a 0,25 mm
+    /// (17/12/2026, senza gli isolati): a 1 0,006-0,87%, a 5 0,39-2,8%, a 10 1,1-3,3%.
+    /// </summary>
+    public static double NoiseThreshold(int level)
+    {
+        level = Math.Clamp(level, 1, 10);
+        return level <= 5 ? Math.Pow(2.0, (5 - level) / 4.0) : Math.Pow(0.25, (level - 5) / 5.0);
+    }
+
+    /// <summary>
+    /// Normal of the plane of a set of points from their scatter matrix (sums of the products of their offsets from
+    /// the centroid): the eigenvector of the smallest eigenvalue, and that eigenvalue. Jacobi, as ScanSession does it.
+    /// </summary>
+    static (double X, double Y, double Z, double Value) PlaneNormal(double xx, double xy, double xz, double yy, double yz, double zz)
+    {
+        Span<double> a = [xx, xy, xz, xy, yy, yz, xz, yz, zz];
+        Span<double> v = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+        for (int sweep = 0; sweep < 8; sweep++)
+            for (int p = 0; p < 2; p++)
+                for (int q = p + 1; q < 3; q++)
+                {
+                    if (Math.Abs(a[3 * p + q]) < 1e-15)
+                        continue;
+                    double th = 0.5 * Math.Atan2(2 * a[3 * p + q], a[3 * q + q] - a[3 * p + p]);
+                    double cs = Math.Cos(th), sn = Math.Sin(th);
+                    for (int k = 0; k < 3; k++)
+                    {
+                        double akp = a[3 * k + p], akq = a[3 * k + q];
+                        a[3 * k + p] = cs * akp - sn * akq;
+                        a[3 * k + q] = sn * akp + cs * akq;
+                    }
+                    for (int k = 0; k < 3; k++)
+                    {
+                        double apk = a[3 * p + k], aqk = a[3 * q + k];
+                        a[3 * p + k] = cs * apk - sn * aqk;
+                        a[3 * q + k] = sn * apk + cs * aqk;
+                    }
+                    for (int k = 0; k < 3; k++)
+                    {
+                        double vkp = v[3 * k + p], vkq = v[3 * k + q];
+                        v[3 * k + p] = cs * vkp - sn * vkq;
+                        v[3 * k + q] = sn * vkp + cs * vkq;
+                    }
+                }
+        int m = a[0] <= a[4] && a[0] <= a[8] ? 0 : a[4] <= a[8] ? 1 : 2;
+        double nx = v[m], ny = v[3 + m], nz = v[6 + m];
+        double l = Math.Max(1e-12, Math.Sqrt(nx * nx + ny * ny + nz * nz));
+        return (nx / l, ny / l, nz / l, a[4 * m]);
+    }
+
+    /// <summary>
     /// Pezzi staccati: i punti a meno di link mm sono dello stesso pezzo. Ritorna vero per i punti
     /// che NON sono nel pezzo piu' grande.
     /// </summary>
@@ -251,6 +366,62 @@ public sealed class EditableCloud
             size[a] = hi - lo;
         }
         return size.OrderDescending().ToArray();
+    }
+
+    /// <summary>
+    /// A diameter (mm) for drawing each point: 1.6 times the spacing of the cloud around it (CloudSpacing.Of),
+    /// between min and max. A 0.25 mm cloud gets ~0.4 mm instead of the fixed 1.25 mm of the live view (five times
+    /// its spacing: the blocky look); sparse areas keep bigger points and stay closed.
+    /// </summary>
+    public static float[] PointSizes(float[] spacing, float min = 0.2f, float max = 1.25f)
+    {
+        var sizes = new float[spacing.Length];
+        for (int i = 0; i < sizes.Length; i++)
+            sizes[i] = Math.Clamp(1.6f * spacing[i], min, max);
+        return sizes;
+    }
+
+    /// <summary>
+    /// Le grandezze dei punti di una nuvola portate su quella che ne viene dopo un ritocco, per non ridisegnarli
+    /// tutti a 1,25 mm mentre si riconta la spaziatura: un Delete lascia i punti rimasti nello stesso ordine, un
+    /// Append li lascia in testa. I punti che nella nuvola di prima non ci sono prendono fallback. null se non se
+    /// ne ritrova nessuno (un'altra nuvola).
+    /// </summary>
+    public static float[]? CarrySizes(float[] oldXyz, float[] oldSizes, float[] newXyz, float fallback)
+    {
+        int no = oldSizes.Length, nn = newXyz.Length / 3;
+        if (oldXyz.Length != 3 * no || no == 0 || nn == 0)
+            return null;
+        var sizes = new float[nn];
+        Array.Fill(sizes, fallback);
+        int found = 0;
+        static bool Same(float[] a, int i, float[] b, int j) =>
+            a[3 * i] == b[3 * j] && a[3 * i + 1] == b[3 * j + 1] && a[3 * i + 2] == b[3 * j + 2];
+        if (nn <= no)
+        {
+            // punti tolti: ogni punto nuovo e' piu' avanti (o allo stesso posto) nella nuvola di prima
+            // (uno che prima non c'era: non e' un Delete, ci si ferma li' senza cercarne altri per tutta la nuvola)
+            for (int i = 0, j = 0; i < nn; i++, j++)
+            {
+                while (j < no && !Same(newXyz, i, oldXyz, j))
+                    j++;
+                if (j >= no)
+                    break;
+                sizes[i] = oldSizes[j];
+                found++;
+            }
+        }
+        else
+        {
+            // punti aggiunti (o tornati con Undo): ogni punto di prima e' piu' avanti nella nuvola nuova
+            for (int i = 0, j = 0; i < nn && j < no; i++)
+                if (Same(newXyz, i, oldXyz, j))
+                {
+                    sizes[i] = oldSizes[j++];
+                    found++;
+                }
+        }
+        return found > 0 ? sizes : null;
     }
 
     /// <summary>Ingombro (mm): minimo e massimo per asse.</summary>

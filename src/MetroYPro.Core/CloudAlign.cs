@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Unicode;
 
 namespace MetroYPro.Core;
 
@@ -471,17 +472,21 @@ public static class Ply
     public static void Save(string path, float[] xyz, float[]? nrm)
     {
         bool hasN = nrm is not null && nrm.Length == xyz.Length;
-        using var w = new StreamWriter(path);
+        using var w = new Utf8LineWriter(path, 384);
         int n = xyz.Length / 3;
-        w.Write($"ply\nformat ascii 1.0\nelement vertex {n}\nproperty float x\nproperty float y\nproperty float z\n");
-        if (hasN)
-            w.Write("property float nx\nproperty float ny\nproperty float nz\n");
-        w.Write("end_header\n");
         var inv = CultureInfo.InvariantCulture;
-        for (int i = 0; i < n; i++)
-            w.Write(hasN
-                ? string.Create(inv, $"{xyz[3 * i]:0.###} {xyz[3 * i + 1]:0.###} {xyz[3 * i + 2]:0.###} {nrm![3 * i]:0.####} {nrm[3 * i + 1]:0.####} {nrm[3 * i + 2]:0.####}\n")
-                : string.Create(inv, $"{xyz[3 * i]:0.###} {xyz[3 * i + 1]:0.###} {xyz[3 * i + 2]:0.###}\n"));
+        w.Write(Encoding.ASCII.GetBytes($"ply\nformat ascii 1.0\nelement vertex {n}\nproperty float x\nproperty float y\nproperty float z\n"));
+        if (hasN)
+            w.Write("property float nx\nproperty float ny\nproperty float nz\n"u8);
+        w.Write("end_header\n"u8);
+        // righe scritte direttamente in byte e su piu' thread (stesso file di prima): una nuvola da 2 milioni di punti
+        // era 2 milioni di stringhe su un thread solo
+        if (hasN)
+            w.WriteLines(n, (int i, Span<byte> dest, out int k) =>
+                Utf8.TryWrite(dest, inv, $"{xyz[3 * i]:0.###} {xyz[3 * i + 1]:0.###} {xyz[3 * i + 2]:0.###} {nrm![3 * i]:0.####} {nrm[3 * i + 1]:0.####} {nrm[3 * i + 2]:0.####}\n", out k));
+        else
+            w.WriteLines(n, (int i, Span<byte> dest, out int k) =>
+                Utf8.TryWrite(dest, inv, $"{xyz[3 * i]:0.###} {xyz[3 * i + 1]:0.###} {xyz[3 * i + 2]:0.###}\n", out k));
     }
 
     public static (float[] Xyz, float[]? Nrm) Load(string path)
@@ -519,12 +524,23 @@ public static class Ply
         var vals = new double[props.Count];
         if (format == "ascii")
         {
-            using var r = new StreamReader(fs);
+            using var r = new StreamReader(fs, Encoding.UTF8, true, 1 << 16);
             for (int i = 0; i < count; i++)
             {
-                var p = (r.ReadLine() ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                for (int k = 0; k < props.Count && k < p.Length; k++)
-                    vals[k] = double.Parse(p[k], CultureInfo.InvariantCulture);
+                // i numeri della riga letti sul posto (prima: un vettore di stringhe per riga)
+                var line = (r.ReadLine() ?? "").AsSpan();
+                for (int k = 0, pos = 0; k < props.Count; k++)
+                {
+                    while (pos < line.Length && line[pos] == ' ')
+                        pos++;
+                    if (pos >= line.Length)
+                        break;
+                    int end = pos;
+                    while (end < line.Length && line[end] != ' ')
+                        end++;
+                    vals[k] = double.Parse(line[pos..end], NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture);
+                    pos = end;
+                }
                 Put(i);
             }
         }

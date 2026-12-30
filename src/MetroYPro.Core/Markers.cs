@@ -1,3 +1,5 @@
+using System.Numerics;
+using System.Runtime.Intrinsics;
 using OpenCvSharp;
 
 namespace MetroYPro.Core;
@@ -388,7 +390,7 @@ public static class Markers
     /// che lo attraversa) si riportano al livello del marker: non lo spostano piu' verso la linea.
     /// <paramref name="hot"/>: frazione dei pixel della macchia oltre 1,25 volte il livello (0 = marker uniforme).
     /// </summary>
-    static Point2f RefineCenter(Mat img, Point[] contour, int threshold, Point2f fallback, out float hot)
+    static unsafe Point2f RefineCenter(Mat img, Point[] contour, int threshold, Point2f fallback, out float hot)
     {
         hot = 0;
         var r = Cv2.BoundingRect(contour);
@@ -400,38 +402,55 @@ public static class Markers
         using var big = new Mat();
         using var k5 = Cv2.GetStructuringElement(MorphShapes.Ellipse, new Size(5, 5));
         Cv2.Dilate(mask, big, k5);
-        using var roi = new Mat(img, r);
-        // livello del marker: mediana dei pixel dentro la macchia
-        var inside = new List<byte>();
+        // i pixel si leggono direttamente dalla memoria delle immagini (prima una chiamata a OpenCV per ogni pixel:
+        // era piu' di meta' del tempo della ricerca dei marker); stessi conti nello stesso ordine
+        byte* pm = mask.DataPointer, pb = big.DataPointer, pi = img.DataPointer + r.Y * img.Step() + r.X;
+        long sm = mask.Step(), sb = big.Step(), si = img.Step();
+        // livello del marker: mediana dei pixel dentro la macchia (dal conto dei pixel per valore: e' lo stesso
+        // numero che si trova mettendoli in ordine)
+        int* hist = stackalloc int[256];
+        new Span<int>(hist, 256).Clear();
+        int count = 0;
         for (int y = 0; y < r.Height; y++)
+        {
+            byte* m = pm + y * sm, v = pi + y * si;
             for (int x = 0; x < r.Width; x++)
-                if (mask.At<byte>(y, x) != 0)
-                    inside.Add(roi.At<byte>(y, x));
-        if (inside.Count < 10)
+                if (m[x] != 0)
+                {
+                    hist[v[x]]++;
+                    count++;
+                }
+        }
+        if (count < 10)
             return fallback;
-        inside.Sort();
-        double level = inside[inside.Count / 2];
+        int lv = 0;
+        for (int acc = hist[0]; acc <= count / 2; acc += hist[lv])
+            lv++;
+        double level = lv;
         double bg = Math.Min(threshold * 0.5, level * 0.5);
         double cap = level * CapFactor;
         int nHot = 0;
-        foreach (byte v in inside)
-            if (v > level * 1.25)
-                nHot++;
-        hot = (float)nHot / inside.Count;
+        for (int q = 0; q < 256; q++)
+            if (q > level * 1.25)
+                nHot += hist[q];
+        hot = (float)nHot / count;
         double sw = 0, sx = 0, sy = 0;
         for (int y = 0; y < r.Height; y++)
+        {
+            byte* m = pm + y * sm, b = pb + y * sb, iv = pi + y * si;
             for (int x = 0; x < r.Width; x++)
             {
-                if (big.At<byte>(y, x) == 0)
+                if (b[x] == 0)
                     continue;
                 // nella fascia di bordo (fuori dalla macchia) niente sopra il livello: una linea laser li' non pesa
-                double v = Math.Min(roi.At<byte>(y, x), mask.At<byte>(y, x) != 0 ? cap : level) - bg;
+                double v = Math.Min(iv[x], m[x] != 0 ? cap : level) - bg;
                 if (v <= 0)
                     continue;
                 sw += v;
                 sx += v * x;
                 sy += v * y;
             }
+        }
         return sw > 0 ? new Point2f((float)(r.X + sx / sw), (float)(r.Y + sy / sw)) : fallback;
     }
 
@@ -442,27 +461,240 @@ public static class Markers
     /// </summary>
     public static Mat Mask(Mat rectified, int threshold = -1, int grow = 4)
     {
+        int thr = threshold < 0 ? MaskThreshold : threshold;
+        var mask = new Mat(rectified.Size(), MatType.CV_8UC1, Scalar.All(0));
+        if (FastMask && thr is >= 0 and < 255 && rectified.Type() == MatType.CV_8UC1 && rectified.Cols >= 64 && rectified.Rows >= 8)
+        {
+            MaskFromBits(rectified, thr, grow, mask);
+            return mask;
+        }
         using var k7 = Cv2.GetStructuringElement(MorphShapes.Ellipse, new Size(7, 7));
         using var open = new Mat();
         Cv2.MorphologyEx(rectified, open, MorphTypes.Open, k7);
         using var bin = new Mat();
-        Cv2.Threshold(open, bin, threshold < 0 ? MaskThreshold : threshold, 255, ThresholdTypes.Binary);
+        Cv2.Threshold(open, bin, thr, 255, ThresholdTypes.Binary);
         Cv2.FindContours(bin, out var contours, out _, RetrievalModes.External, ContourApproximationModes.ApproxNone);
-        var mask = new Mat(rectified.Size(), MatType.CV_8UC1, Scalar.All(0));
         foreach (var c in contours)
-        {
-            double area = Cv2.ContourArea(c);
-            if (area < 15 || area > 6000 || c.Length < 5)
-                continue;
-            var e = Cv2.FitEllipse(c);
-            double ellArea = Math.PI * e.Size.Width * e.Size.Height / 4;
-            // asse minore >= 10 px: i tratti di linea laser piu' grossi (6-7 px dopo l'apertura) restano fuori
-            if (ellArea <= 0 || area / ellArea < 0.8 || Math.Min(e.Size.Width, e.Size.Height) < 10)
-                continue;
-            Cv2.Ellipse(mask, new RotatedRect(e.Center, new Size2f(e.Size.Width + 2 * grow, e.Size.Height + 2 * grow), e.Angle),
-                Scalar.All(255), -1);
-        }
+            MaskBlob(mask, c, grow);
         return mask;
+    }
+
+    /// <summary>Una macchia dell'immagine aperta: se e' piccola e a forma di ellisse entra nella maschera, allargata.</summary>
+    static void MaskBlob(Mat mask, Point[] c, int grow)
+    {
+        double area = Cv2.ContourArea(c);
+        if (area < 15 || area > 6000 || c.Length < 5)
+            return;
+        var e = Cv2.FitEllipse(c);
+        double ellArea = Math.PI * e.Size.Width * e.Size.Height / 4;
+        // asse minore >= 10 px: i tratti di linea laser piu' grossi (6-7 px dopo l'apertura) restano fuori
+        if (ellArea <= 0 || area / ellArea < 0.8 || Math.Min(e.Size.Width, e.Size.Height) < 10)
+            return;
+        Cv2.Ellipse(mask, new RotatedRect(e.Center, new Size2f(e.Size.Width + 2 * grow, e.Size.Height + 2 * grow), e.Angle),
+            Scalar.All(255), -1);
+    }
+
+    /// <summary>
+    /// Se vero (di serie; METRO_FAST_MASK=0 lo spegne) <see cref="Mask"/> fa l'apertura sui bit invece che con OpenCV.
+    /// Stessa maschera: soglia e apertura si possono scambiare (minimo e massimo non cambiano l'ordine dei valori),
+    /// quindi "apri l'immagine e poi soglia" e' uguale a "soglia e poi apri l'immagine in bianco e nero"; e
+    /// quest'ultima, con un bit per pixel, sono pochi AND e OR tra righe spostate (l'ellisse 7x7 di OpenCV ha righe
+    /// larghe 1, 5, 7, 7, 7, 5, 1). I contorni si cercano poi solo nelle strisce dove e' rimasto qualcosa, con lo
+    /// stesso findContours: escono gli stessi punti nello stesso ordine. Prima: 1,6 ms a immagine, quasi tutti
+    /// nell'apertura in grigio e nella ricerca dei contorni su tutta l'immagine.
+    /// </summary>
+    public static bool FastMask { get; set; } = Environment.GetEnvironmentVariable("METRO_FAST_MASK") != "0";
+
+    [ThreadStatic] static ulong[]? t_bits;
+
+    static unsafe void MaskFromBits(Mat img, int thr, int grow, Mat mask)
+    {
+        int w = img.Cols, h = img.Rows;
+        // riga di bit: una parola di margine a sinistra, poi il pixel x nel bit x + 64, poi almeno una parola di margine
+        int stride = (w + 63) / 64 + 2;
+        int plane = stride * h;
+        var buf = t_bits;
+        if (buf is null || buf.Length < 5 * plane)
+            t_bits = buf = new ulong[5 * plane];
+        fixed (ulong* b0 = buf)
+        {
+            ulong* B = b0, H5 = b0 + plane, H7 = b0 + 2 * plane, E = b0 + 3 * plane, D = b0 + 4 * plane;
+            byte* data = img.DataPointer;
+            long step = img.Step();
+            int full = w / 64, rest = w & 63;
+            var vt = Vector512.Create((byte)thr);
+            var vt256 = Vector256.Create((byte)thr);
+            // 1) soglia: bit = pixel > thr; i margini a 1 (per l'erosione fuori dall'immagine non conta)
+            for (int y = 0; y < h; y++)
+            {
+                byte* row = data + y * step;
+                ulong* r = B + y * stride;
+                r[0] = ulong.MaxValue;
+                for (int k = 0; k < full; k++)
+                {
+                    byte* p = row + 64 * k;
+                    ulong bits;
+                    if (Vector512.IsHardwareAccelerated)
+                        bits = Vector512.GreaterThan(Vector512.Load(p), vt).ExtractMostSignificantBits();
+                    else if (Vector256.IsHardwareAccelerated)
+                        bits = Vector256.GreaterThan(Vector256.Load(p), vt256).ExtractMostSignificantBits()
+                            | ((ulong)Vector256.GreaterThan(Vector256.Load(p + 32), vt256).ExtractMostSignificantBits() << 32);
+                    else
+                    {
+                        bits = 0;
+                        for (int q = 0; q < 64; q++)
+                            if (p[q] > thr)
+                                bits |= 1UL << q;
+                    }
+                    r[1 + k] = bits;
+                }
+                if (rest > 0)
+                {
+                    ulong bits = ulong.MaxValue << rest;
+                    for (int q = 0; q < rest; q++)
+                        if (row[64 * full + q] > thr)
+                            bits |= 1UL << q;
+                    r[1 + full] = bits;
+                }
+                for (int k = 1 + full + (rest > 0 ? 1 : 0); k < stride; k++)
+                    r[k] = ulong.MaxValue;
+            }
+            // 2) erosione in riga: H5 = 5 pixel di fila, H7 = 7 pixel di fila (centrati)
+            for (int y = 0; y < h; y++)
+            {
+                ulong* r = B + y * stride, o5 = H5 + y * stride, o7 = H7 + y * stride;
+                o5[0] = o7[0] = o5[stride - 1] = o7[stride - 1] = ulong.MaxValue;
+                for (int k = 1; k < stride - 1; k++)
+                {
+                    ulong a = r[k], lo = r[k - 1], hi = r[k + 1];
+                    ulong h3 = a & ((a << 1) | (lo >> 63)) & ((a >> 1) | (hi << 63));
+                    ulong h5 = h3 & ((a << 2) | (lo >> 62)) & ((a >> 2) | (hi << 62));
+                    o5[k] = h5;
+                    o7[k] = h5 & ((a << 3) | (lo >> 61)) & ((a >> 3) | (hi << 61));
+                }
+            }
+            // 3) erosione con l'ellisse: righe -3..3 larghe 1, 5, 7, 7, 7, 5, 1 (fuori dall'immagine non conta);
+            //    margini a 0 per la dilatazione
+            ulong lastMask = rest > 0 ? (1UL << rest) - 1 : ulong.MaxValue;
+            int lastWord = rest > 0 ? 1 + full : full;         // ultima parola con pixel veri
+            bool any = false;
+            for (int y = 0; y < h; y++)
+            {
+                ulong* e = E + y * stride;
+                for (int k = 0; k < stride; k++)
+                    e[k] = 0;
+                ulong acc = 0;
+                for (int k = 1; k <= lastWord; k++)
+                {
+                    ulong v = H7[y * stride + k];
+                    if (y >= 1) v &= H7[(y - 1) * stride + k];
+                    if (y + 1 < h) v &= H7[(y + 1) * stride + k];
+                    if (y >= 2) v &= H5[(y - 2) * stride + k];
+                    if (y + 2 < h) v &= H5[(y + 2) * stride + k];
+                    if (y >= 3) v &= B[(y - 3) * stride + k];
+                    if (y + 3 < h) v &= B[(y + 3) * stride + k];
+                    if (k == lastWord) v &= lastMask;
+                    e[k] = v;
+                    acc |= v;
+                }
+                any |= acc != 0;
+            }
+            if (!any)
+                return;
+            // 4) dilatazione in riga di E (G5, G7 al posto di H5, H7), poi con l'ellisse
+            for (int y = 0; y < h; y++)
+            {
+                ulong* r = E + y * stride, o5 = H5 + y * stride, o7 = H7 + y * stride;
+                o5[0] = o7[0] = o5[stride - 1] = o7[stride - 1] = 0;
+                for (int k = 1; k < stride - 1; k++)
+                {
+                    ulong a = r[k], lo = r[k - 1], hi = r[k + 1];
+                    ulong g5 = a | (a << 1) | (lo >> 63) | (a >> 1) | (hi << 63) | (a << 2) | (lo >> 62) | (a >> 2) | (hi << 62);
+                    o5[k] = g5;
+                    o7[k] = g5 | (a << 3) | (lo >> 61) | (a >> 3) | (hi << 61);
+                }
+            }
+            // 5) strisce di righe con qualcosa e, dentro ogni striscia, gruppi di colonne con qualcosa: ogni riquadro
+            //    contiene macchie intere (attorno ha righe e colonne vuote) e i contorni si cercano solo li'
+            ulong* cols = stackalloc ulong[stride];
+            int bandStart = -1;
+            for (int y = 0; y <= h; y++)
+            {
+                bool rowAny = false;
+                if (y < h)
+                {
+                    ulong* d = D + y * stride;
+                    for (int k = 1; k <= lastWord; k++)
+                    {
+                        ulong v = H7[y * stride + k];
+                        if (y >= 1) v |= H7[(y - 1) * stride + k];
+                        if (y + 1 < h) v |= H7[(y + 1) * stride + k];
+                        if (y >= 2) v |= H5[(y - 2) * stride + k];
+                        if (y + 2 < h) v |= H5[(y + 2) * stride + k];
+                        if (y >= 3) v |= E[(y - 3) * stride + k];
+                        if (y + 3 < h) v |= E[(y + 3) * stride + k];
+                        if (k == lastWord) v &= lastMask;
+                        d[k] = v;
+                        rowAny |= v != 0;
+                    }
+                }
+                if (rowAny)
+                {
+                    if (bandStart < 0)
+                    {
+                        bandStart = y;
+                        new Span<ulong>(cols, stride).Clear();
+                    }
+                    ulong* d = D + y * stride;
+                    for (int k = 1; k <= lastWord; k++)
+                        cols[k] |= d[k];
+                    continue;
+                }
+                if (bandStart < 0)
+                    continue;
+                int ry0 = Math.Max(bandStart - 1, 0), ry1 = Math.Min(y, h - 1);
+                bandStart = -1;
+                // gruppi di colonne: da un bit a 1 fino al primo 0
+                int x = 0;
+                while (x < w)
+                {
+                    // primo bit a 1 da x
+                    int k = 1 + (x >> 6);
+                    ulong v = cols[k] & (ulong.MaxValue << (x & 63));
+                    while (v == 0 && ++k <= lastWord)
+                        v = cols[k];
+                    if (v == 0)
+                        break;
+                    int c0 = 64 * (k - 1) + BitOperations.TrailingZeroCount(v);
+                    // primo bit a 0 dopo c0 (oltre l'ultima parola vera c'e' il margine a 0)
+                    k = 1 + (c0 >> 6);
+                    v = ~cols[k] & (ulong.MaxValue << (c0 & 63));
+                    while (v == 0 && ++k <= lastWord)
+                        v = ~cols[k];
+                    int c1 = Math.Min(v == 0 ? w : 64 * (k - 1) + BitOperations.TrailingZeroCount(v), w) - 1;
+                    x = c1 + 1;
+                    int rx0 = Math.Max(c0 - 1, 0), rx1 = Math.Min(c1 + 1, w - 1);
+                    using var roi = new Mat(ry1 - ry0 + 1, rx1 - rx0 + 1, MatType.CV_8UC1, Scalar.All(0));
+                    byte* rd = roi.DataPointer;
+                    long rs = roi.Step();
+                    for (int yy = ry0; yy <= ry1; yy++)
+                    {
+                        ulong* d = D + yy * stride;
+                        byte* o = rd + (yy - ry0) * rs;
+                        for (int q = 1 + c0 / 64; q <= 1 + c1 / 64; q++)
+                            for (ulong b = d[q]; b != 0; b &= b - 1)
+                            {
+                                int px = 64 * (q - 1) + BitOperations.TrailingZeroCount(b);
+                                if (px >= c0 && px <= c1)
+                                    o[px - rx0] = 255;
+                            }
+                    }
+                    Cv2.FindContours(roi, out var contours, out _, RetrievalModes.External, ContourApproximationModes.ApproxNone, new Point(rx0, ry0));
+                    foreach (var c in contours)
+                        MaskBlob(mask, c, grow);
+                }
+            }
+        }
     }
 
     public static int MaskThreshold { get; set; } =
